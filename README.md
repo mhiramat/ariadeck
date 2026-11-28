@@ -4,7 +4,7 @@
 
 ## Screenshots
 
-The examples below are rendered from the importable sample board [`docs/samples/ariadeck-roadmap.json`](docs/samples/ariadeck-roadmap.json) (try **Ariadeck menu -> Import JSON** in the Desktop UI).
+The examples below are rendered from the importable sample board [`docs/samples/ariadeck-roadmap.json`](docs/samples/ariadeck-roadmap.json) (try **Ariadeck menu -> Load...** in the Desktop UI).
 
 ### Graph View
 
@@ -28,9 +28,9 @@ Non-temporal relationship canvas (`boardType: "flat"`) supporting cycles, direct
 
 Ariadeck is organized as a TypeScript `pnpm` monorepo:
 
-- `packages/core` (`@ariadeck/core`): Platform-agnostic domain models, SQLite/in-memory `StorageAdapter` backends (`@ariadeck/core/sqlite`), `BoardGraphService` with DFS-based DAG cycle validation, atomic `splitCard` / `mergeCards` / `insertIntermediateCard` transformations, Kahn's topological sort (`computeTimelineLayout`) with longest-path layering and violation detection, single-file Markdown export (`exportBoardToMarkdown`), Google Drive sync (`GoogleDriveSyncAdapter` + 5-rule `BoardSyncEngine`), sync outbox logging, and `GraphEventBus`.
-- `packages/mcp-server` (`@ariadeck/mcp-server`, CLI: `ariadeck-mcp`): Model Context Protocol server exposing read-only board resources, graph mutation/timeline/export tools, reusable AI workflow prompts, and a local REST + Server-Sent Events (SSE) bridge with optional Google Drive sync and conflict resolution endpoints.
-- `apps/desktop` (`@ariadeck/desktop`): Modeless React + Vite + Tailwind CSS + `@xyflow/react` desktop graph canvas, interactive horizontal Timeline view, non-modal Board List sidebar with inline renaming, GFM Markdown rendering, one-click Markdown export (`ariadeck-{board_slug}.md`), Conflict Resolver modal, and live SSE synchronization.
+- `packages/core` (`@ariadeck/core`): Platform-agnostic domain models, SQLite/in-memory `StorageAdapter` backends (`@ariadeck/core/sqlite`), `BoardGraphService` with DFS-based DAG cycle validation, atomic `splitCard` / `mergeCards` / `insertIntermediateCard` transformations, Kahn's topological sort (`computeTimelineLayout`) with longest-path layering and violation detection, multi-format board exporters (Markdown, Mermaid `.mmd`, Graphviz `.dot`, standalone SVG `.svg`, and Node-side `sharp` HiDPI PNG snapshots via `@ariadeck/core/export-node`), Google Drive sync (`GoogleDriveSyncAdapter` + 5-rule `BoardSyncEngine`), sync outbox logging, and `GraphEventBus`.
+- `packages/mcp-server` (`@ariadeck/mcp-server`, CLI: `ariadeck-mcp`): Model Context Protocol server exposing read-only board resources, graph mutation/timeline/export tools (including visual SVG/PNG snapshots), reusable AI workflow prompts, and a local REST + Server-Sent Events (SSE) bridge with optional Google Drive sync and conflict resolution endpoints.
+- `apps/desktop` (`@ariadeck/desktop`): Modeless React + Vite + Tailwind CSS + `@xyflow/react` desktop graph canvas, interactive horizontal Timeline view, non-modal Board List sidebar with inline renaming, GFM Markdown rendering, **Save...** / **Load...** JSON backup controls, unified **Export...** modal (Markdown, Mermaid, Graphviz DOT, SVG, PNG with live preview), Conflict Resolver modal, and live SSE synchronization.
 - `apps/android` (`@ariadeck/android`): Mode-separated, touch-optimized Capacitor mobile UI (`ListModeView`, `CardEditorView` with camera/gallery photo capture and voice memo recording with searchable transcripts, touch-safe `RelationMapView` with Pan/Connect toggle, and vertical `MobileTimelineView`).
 
 For detailed architecture and specifications, see the documents in `docs/`:
@@ -39,6 +39,7 @@ For detailed architecture and specifications, see the documents in `docs/`:
 - [Shared Core & Schema Specification](docs/DESIGN_SPEC.md)
 - [MCP Server Specification](docs/DESIGN_MCP.md)
 - [Board JSON Import/Export Format Specification](docs/BOARD_JSON_FORMAT.md)
+- [Board Export & Snapshot Specification (Markdown, Mermaid, Graphviz, SVG, PNG)](docs/DESIGN_EXPORT.md)
 - [Phase 1 Implementation Guide](docs/IMPLEMENTATION_GUIDE_PHASE1.md)
 - [Phase 2 Design Specification (Timeline, Jump-Back Loops & Flat Boards)](docs/DESIGN_PHASE2.md)
 - [Phase 3 Design Specification (JPEG/PNG Image Cards & Media Storage)](docs/DESIGN_PHASE3.md)
@@ -89,8 +90,9 @@ In the Desktop UI:
 - Click any edge label pill to edit its `relationType`, `direction` (on Flat boards), `styleVariant` (`solid`/`dashed`/`dotted`), and custom `label` inline.
 - Use **Split Card** in the Inspector Panel to decompose a card into sequential or parallel child cards while preserving edges.
 - Switch to the **Timeline** tab in the header (available on Flow boards) and click **Auto-Sort Timeline** to arrange cards horizontally by topological dependency depth. Drag cards across step columns (or use the arrow buttons) to adjust order manually; dependency ordering violations and `jump_back` return arcs (with **Show Loops** toggle and hover focus) are rendered in real time.
-- Click the **Ariadeck** logo in the top-left corner to open the main menu (**Boards**, **New Board**, **Export MD**, **Export JSON**, and **Import JSON**).
-- Use **Export MD** to download a human-readable timeline-ordered Markdown document (`ariadeck-{board_slug}.md`), or **Export JSON** / **Import JSON** for lossless schema-validated backups and board templates (`ariadeck-{board_slug}.json`; see [BOARD_JSON_FORMAT.md](docs/BOARD_JSON_FORMAT.md)).
+- Click the **Ariadeck** logo in the top-left corner to open the main menu (**Boards**, **New Board**, **Save...**, **Load...**, and **Export...**).
+- Use **Save...** / **Load...** for lossless schema-validated JSON backups and board templates (`ariadeck-{board_slug}.json`; see [BOARD_JSON_FORMAT.md](docs/BOARD_JSON_FORMAT.md)).
+- Use **Export...** to open the unified Export Board modal with live preview, clipboard copy, and download for **Markdown (`.md`)**, **Mermaid (`.mmd`)**, **Graphviz DOT (`.dot`)**, **SVG (`.svg`)**, and **PNG (`.png`)** snapshots (see [DESIGN_EXPORT.md](docs/DESIGN_EXPORT.md)).
 - Use the **Sync** / **Conflict** badge in the header to synchronize with Google Drive (`Ariadeck/`) and review or resolve any offline sync conflicts in the Conflict Resolver modal.
 
 ### 2. Run the MCP Server (`ariadeck-mcp`)
@@ -176,7 +178,7 @@ Configure an MCP-compatible AI client (such as Antigravity or Claude Desktop) fr
   - `attach_image_to_card`, `create_image_card`, `set_cover_image`, `update_card_attachment`, `remove_card_attachment`
   - `connect_cards`, `update_edge`, `disconnect_cards`
   - `split_card`, `merge_cards`, `insert_intermediate_card`
-  - `compute_timeline_layout`, `compute_timeline`, `export_board_markdown`, `export_board_json`, `import_board_json`
+  - `compute_timeline_layout`, `compute_timeline`, `export_board_markdown`, `export_board_mermaid`, `export_board_graphviz`, `export_board_svg`, `export_board_png`, `export_board_json`, `import_board_json`
 - **Prompts**:
   - `analyze_and_split_complex_cards`
   - `find_and_merge_duplicates`
