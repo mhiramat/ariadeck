@@ -328,4 +328,78 @@ describe('Ariadeck MCP Server (Resources, Tools, Prompts)', () => {
     expect(timeline.jumpBackEdges).toHaveLength(1);
     expect(timeline.warnings).toHaveLength(0);
   });
+
+  it('exports Mermaid, Graphviz DOT, SVG, and PNG snapshots via MCP tools', async () => {
+    const board = parseToolText(
+      await client.callTool({
+        name: 'create_board',
+        arguments: { title: 'MCP Snapshot Board', boardType: 'flow' },
+      })
+    ) as { id: string };
+
+    const c1 = parseToolText(
+      await client.callTool({
+        name: 'create_card',
+        arguments: { boardId: board.id, title: 'Alpha', posX: 80, posY: 80 },
+      })
+    ) as { id: string };
+    const c2 = parseToolText(
+      await client.callTool({
+        name: 'create_card',
+        arguments: { boardId: board.id, title: 'Beta', posX: 420, posY: 80 },
+      })
+    ) as { id: string };
+    await client.callTool({
+      name: 'connect_cards',
+      arguments: { boardId: board.id, sourceCardId: c1.id, targetCardId: c2.id },
+    });
+
+    const mmd = parseToolText(
+      await client.callTool({
+        name: 'export_board_mermaid',
+        arguments: { boardId: board.id, direction: 'LR' },
+      })
+    ) as { filename: string; mermaid: string };
+    expect(mmd.filename).toBe('ariadeck-mcp-snapshot-board.mmd');
+    expect(mmd.mermaid).toContain('flowchart LR');
+
+    const dot = parseToolText(
+      await client.callTool({
+        name: 'export_board_graphviz',
+        arguments: { boardId: board.id, theme: 'dark' },
+      })
+    ) as { filename: string; dot: string };
+    expect(dot.filename).toBe('ariadeck-mcp-snapshot-board.dot');
+    expect(dot.dot).toContain('digraph "MCP Snapshot Board"');
+
+    const svg = parseToolText(
+      await client.callTool({
+        name: 'export_board_svg',
+        arguments: { boardId: board.id, view: 'graph', theme: 'light' },
+      })
+    ) as { filename: string; svg: string; width: number; height: number };
+    expect(svg.filename).toBe('ariadeck-mcp-snapshot-board.svg');
+    expect(svg.svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+
+    const pngCall = await client.callTool({
+      name: 'export_board_png',
+      arguments: { boardId: board.id, scale: 1 },
+    });
+    const contents = pngCall.content as Array<{
+      type: string;
+      data?: string;
+      mimeType?: string;
+      text?: string;
+    }>;
+    const imageBlock = contents.find((c) => c.type === 'image');
+    const textBlock = contents.find((c) => c.type === 'text');
+    expect(imageBlock?.mimeType).toBe('image/png');
+    expect(imageBlock?.data).toBeTruthy();
+    expect(Buffer.from(imageBlock!.data!, 'base64').subarray(0, 4).toString('hex')).toBe(
+      '89504e47'
+    );
+    const meta = JSON.parse(textBlock!.text!) as { filename: string; width: number; height: number };
+    expect(meta.filename).toBe('ariadeck-mcp-snapshot-board.png');
+    expect(meta.width).toBeGreaterThan(400);
+  });
 });

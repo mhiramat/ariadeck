@@ -10,14 +10,23 @@ import {
   MediaService,
   NotFoundError,
   ValidationError,
+  renderBoardGraphToSvg,
   type BoardType,
   type CardDisplayMode,
   type CardType,
   type ConflictResolutionAction,
+  type ExportTheme,
   type ExternalChangeSource,
+  type GraphvizRankDir,
+  type MermaidDirection,
   type MutationContext,
+  type SnapshotViewMode,
   type SupportedImageMimeType,
 } from '@ariadeck/core';
+import {
+  collectBoardCoverImageDataUris,
+  renderBoardGraphToPng,
+} from '@ariadeck/core/export-node';
 import {
   parseCookies,
   SESSION_COOKIE_NAME,
@@ -349,8 +358,10 @@ export function createHttpApp(
     '/api/boards/:id/export/markdown',
     asyncHandler(async (req, res) => {
       const includeTranscripts = req.query.includeTranscripts !== 'false';
+      const includeMermaid = req.query.includeMermaid === 'true';
       const result = await service.exportBoardToMarkdown(paramId(req), {
         includeTranscripts,
+        includeMermaid,
       });
       if (req.query.raw === 'true') {
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -362,6 +373,154 @@ export function createHttpApp(
         return;
       }
       res.json(result);
+    })
+  );
+
+  app.get(
+    '/api/boards/:id/export/mermaid',
+    asyncHandler(async (req, res) => {
+      const direction: MermaidDirection = req.query.direction === 'TD' ? 'TD' : 'LR';
+      const groupByStep = req.query.groupByStep === 'true';
+      const includeStyles = req.query.includeStyles !== 'false';
+      const includeStatus = req.query.includeStatus === 'true';
+      const result = await service.exportBoardToMermaid(paramId(req), {
+        direction,
+        groupByStep,
+        includeStyles,
+        includeStatus,
+      });
+      if (req.query.raw === 'true') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.filename}"`
+        );
+        res.send(result.mermaid);
+        return;
+      }
+      res.json(result);
+    })
+  );
+
+  app.get(
+    '/api/boards/:id/export/dot',
+    asyncHandler(async (req, res) => {
+      const rankdir: GraphvizRankDir = req.query.rankdir === 'TB' ? 'TB' : 'LR';
+      const theme: ExportTheme = req.query.theme === 'dark' ? 'dark' : 'light';
+      const groupByStep = req.query.groupByStep === 'true';
+      const preservePositions = req.query.preservePositions === 'true';
+      const includeMetadata = req.query.includeMetadata !== 'false';
+      const result = await service.exportBoardToDot(paramId(req), {
+        rankdir,
+        theme,
+        groupByStep,
+        preservePositions,
+        includeMetadata,
+      });
+      if (req.query.raw === 'true') {
+        res.setHeader('Content-Type', 'text/vnd.graphviz; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.filename}"`
+        );
+        res.send(result.dot);
+        return;
+      }
+      res.json(result);
+    })
+  );
+
+  const parseSvgSnapshotQuery = (req: Request) => {
+    const view: SnapshotViewMode = req.query.view === 'timeline' ? 'timeline' : 'graph';
+    const theme: ExportTheme = req.query.theme === 'light' ? 'light' : 'dark';
+    const includeHeader = req.query.includeHeader !== 'false';
+    const includeContent = req.query.includeContent !== 'false';
+    const includeTags = req.query.includeTags !== 'false';
+    const includeEdgeLabels = req.query.includeEdgeLabels !== 'false';
+    const includeBackgroundGrid = req.query.includeBackgroundGrid !== 'false';
+    const embedImages = req.query.embedImages !== 'false';
+    return {
+      view,
+      theme,
+      includeHeader,
+      includeContent,
+      includeTags,
+      includeEdgeLabels,
+      includeBackgroundGrid,
+      embedImages,
+    };
+  };
+
+  app.get(
+    '/api/boards/:id/export/svg',
+    asyncHandler(async (req, res) => {
+      const opts = parseSvgSnapshotQuery(req);
+      const graph = await service.getBoardGraph(paramId(req));
+      const imageDataUris =
+        opts.embedImages && mediaService
+          ? await collectBoardCoverImageDataUris(graph, mediaService.getMediaStorage())
+          : undefined;
+      const result = renderBoardGraphToSvg(graph, {
+        view: opts.view,
+        theme: opts.theme,
+        includeHeader: opts.includeHeader,
+        includeContent: opts.includeContent,
+        includeTags: opts.includeTags,
+        includeEdgeLabels: opts.includeEdgeLabels,
+        includeBackgroundGrid: opts.includeBackgroundGrid,
+        imageDataUris,
+      });
+      if (req.query.raw === 'true') {
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.filename}"`
+        );
+        res.send(result.svg);
+        return;
+      }
+      res.json(result);
+    })
+  );
+
+  app.get(
+    '/api/boards/:id/export/png',
+    asyncHandler(async (req, res) => {
+      const opts = parseSvgSnapshotQuery(req);
+      const scaleRaw = Number(req.query.scale);
+      const scale = Number.isFinite(scaleRaw) ? Math.max(1, Math.min(3, scaleRaw)) : 2;
+      const graph = await service.getBoardGraph(paramId(req));
+      const imageDataUris =
+        opts.embedImages && mediaService
+          ? await collectBoardCoverImageDataUris(graph, mediaService.getMediaStorage())
+          : undefined;
+      const result = await renderBoardGraphToPng(graph, {
+        view: opts.view,
+        theme: opts.theme,
+        includeHeader: opts.includeHeader,
+        includeContent: opts.includeContent,
+        includeTags: opts.includeTags,
+        includeEdgeLabels: opts.includeEdgeLabels,
+        includeBackgroundGrid: opts.includeBackgroundGrid,
+        imageDataUris,
+        scale,
+      });
+      if (req.query.raw === 'true') {
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.filename}"`
+        );
+        res.send(Buffer.from(result.png));
+        return;
+      }
+      res.json({
+        filename: result.filename,
+        mimeType: result.mimeType,
+        width: result.width,
+        height: result.height,
+        base64: Buffer.from(result.png).toString('base64'),
+      });
     })
   );
 

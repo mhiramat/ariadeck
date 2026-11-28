@@ -81,13 +81,56 @@ Run Kahn's topological sort with longest-path layering and persist `timelineOrde
 - `boardId` (string, required)
 
 ### `export_board_markdown`
-Export an Ariadeck board into a single timeline-ordered Markdown document (`ariadeck-{board_slug}.md`) with YAML frontmatter and dependency links.
+Export an Ariadeck board into a single timeline-ordered Markdown document (`ariadeck-{board_slug}.md`) with YAML frontmatter, dependency links, and optional Mermaid overview.
 - `boardId` (string, required)
 - `includeTranscripts` (boolean, optional, default `true`)
+- `includeMermaid` (boolean, optional, default `false`)
 
 ### `export_board_json`
 Export an Ariadeck board into the lossless versioned `ariadeck-board` v1 JSON format (`ariadeck-{board_slug}.json`).
 - `boardId` (string, required)
+
+### `export_board_mermaid`
+Export a board as a Mermaid flowchart (`.mmd`) diagram for both `flow` and `flat` boards.
+- `boardId` (string, required)
+- `direction` (`"LR" | "TD"`, optional, default `"LR"`)
+- `groupByStep` (boolean, optional, default `false`)
+- `includeStyles` (boolean, optional, default `true`)
+- `includeStatus` (boolean, optional, default `false`)
+
+### `export_board_graphviz`
+Export a board as a Graphviz DOT (`.dot`) digraph compatible with `dot`, `neato`, and `fdp`.
+- `boardId` (string, required)
+- `rankdir` (`"LR" | "TB"`, optional, default `"LR"`)
+- `theme` (`"light" | "dark"`, optional, default `"light"`)
+- `groupByStep` (boolean, optional, default `false`)
+- `preservePositions` (boolean, optional, default `false`)
+- `includeMetadata` (boolean, optional, default `true`)
+
+### `export_board_svg`
+Render a board into a standalone, self-contained SVG (`.svg`) snapshot (spatial `graph` or flow `timeline` view, dark/light theme, optional embedded cover images).
+- `boardId` (string, required)
+- `view` (`"graph" | "timeline"`, optional, default `"graph"`)
+- `theme` (`"dark" | "light"`, optional, default `"dark"`)
+- `includeHeader` (boolean, optional, default `true`)
+- `includeContent` (boolean, optional, default `true`)
+- `includeTags` (boolean, optional, default `true`)
+- `includeEdgeLabels` (boolean, optional, default `true`)
+- `includeBackgroundGrid` (boolean, optional, default `true`)
+- `embedImages` (boolean, optional, default `true`)
+
+### `export_board_png`
+Render a board into a HiDPI PNG (`.png`) snapshot image and return it as an MCP `image` block alongside filename and dimension metadata.
+- `boardId` (string, required)
+- `view` (`"graph" | "timeline"`, optional, default `"graph"`)
+- `theme` (`"dark" | "light"`, optional, default `"dark"`)
+- `scale` (number `1`–`3`, optional, default `2`)
+- `includeHeader` (boolean, optional, default `true`)
+- `includeContent` (boolean, optional, default `true`)
+- `includeTags` (boolean, optional, default `true`)
+- `includeEdgeLabels` (boolean, optional, default `true`)
+- `includeBackgroundGrid` (boolean, optional, default `true`)
+- `embedImages` (boolean, optional, default `true`)
 
 ### `import_board_json`
 Strictly validate and import an `ariadeck-board` v1 JSON document as a new board with freshly remapped UUIDs.

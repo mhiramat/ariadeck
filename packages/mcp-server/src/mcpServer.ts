@@ -4,11 +4,16 @@ import {
   AriadeckError,
   BoardGraphService,
   computeTopologicalSteps,
+  renderBoardGraphToSvg,
   type BoardGraph,
   type CardAttachment,
   type MediaService,
   type MutationContext,
 } from '@ariadeck/core';
+import {
+  collectBoardCoverImageDataUris,
+  renderBoardGraphToPng,
+} from '@ariadeck/core/export-node';
 import { MCP_SERVER_NAME, MCP_SERVER_VERSION } from './httpServer.js';
 import { resolveImageSourceBytes } from './mediaSource.js';
 
@@ -771,21 +776,269 @@ export function createAriadeckMcpServer(
     'export_board_markdown',
     {
       description:
-        'Export an Ariadeck board into a single timeline-ordered Markdown document with YAML frontmatter, dependency links, and optional attachment transcripts.',
+        'Export an Ariadeck board into a single timeline-ordered Markdown document with YAML frontmatter, dependency links, optional Mermaid diagram, and attachment transcripts.',
       inputSchema: {
         boardId: z.string().describe('ID of the Ariadeck board to export'),
         includeTranscripts: z
           .boolean()
           .optional()
           .describe('Include attachment transcripts as blockquotes (default: true)'),
+        includeMermaid: z
+          .boolean()
+          .optional()
+          .describe('Embed a Mermaid flowchart overview block (default: false)'),
       },
     },
     async (args) => {
       try {
         const result = await service.exportBoardToMarkdown(args.boardId, {
           includeTranscripts: args.includeTranscripts ?? true,
+          includeMermaid: args.includeMermaid ?? false,
         });
         return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_board_mermaid',
+    {
+      description:
+        'Export an Ariadeck board as a Mermaid flowchart (.mmd) diagram supporting both flow (DAG + jump_back loops) and flat (directed / bidirectional / undirected) boards.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the Ariadeck board to export'),
+        direction: z
+          .enum(['LR', 'TD'])
+          .optional()
+          .describe('Mermaid flowchart direction: LR (default) or TD'),
+        groupByStep: z
+          .boolean()
+          .optional()
+          .describe('Group flow-board cards into Mermaid subgraphs by step (default: false)'),
+        includeStyles: z
+          .boolean()
+          .optional()
+          .describe('Emit classDef and linkStyle color styling (default: true)'),
+        includeStatus: z
+          .boolean()
+          .optional()
+          .describe('Append card status labels inside nodes (default: false)'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.exportBoardToMermaid(args.boardId, {
+          direction: args.direction,
+          groupByStep: args.groupByStep,
+          includeStyles: args.includeStyles,
+          includeStatus: args.includeStatus,
+        });
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_board_graphviz',
+    {
+      description:
+        'Export an Ariadeck board as a Graphviz DOT (.dot) digraph compatible with dot, neato, and fdp, with optional step clusters and pinned canvas positions.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the Ariadeck board to export'),
+        rankdir: z
+          .enum(['LR', 'TB'])
+          .optional()
+          .describe('Graphviz rank direction: LR (default) or TB'),
+        theme: z
+          .enum(['light', 'dark'])
+          .optional()
+          .describe('Color theme: light (default) or dark'),
+        groupByStep: z
+          .boolean()
+          .optional()
+          .describe('Group flow-board cards into Graphviz step clusters (default: false)'),
+        preservePositions: z
+          .boolean()
+          .optional()
+          .describe('Embed pinned pos="x,y!" canvas coordinates for neato -n (default: false)'),
+        includeMetadata: z
+          .boolean()
+          .optional()
+          .describe('Include card type, status, and tags inside node labels (default: true)'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.exportBoardToDot(args.boardId, {
+          rankdir: args.rankdir,
+          theme: args.theme,
+          groupByStep: args.groupByStep,
+          preservePositions: args.preservePositions,
+          includeMetadata: args.includeMetadata,
+        });
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_board_svg',
+    {
+      description:
+        'Render an Ariadeck board directly into a standalone, self-contained SVG (.svg) snapshot supporting spatial graph and flow timeline views, dark/light themes, and embedded cover images.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the Ariadeck board to snapshot'),
+        view: z
+          .enum(['graph', 'timeline'])
+          .optional()
+          .describe('Snapshot layout view: graph (default) or timeline (flow boards)'),
+        theme: z
+          .enum(['dark', 'light'])
+          .optional()
+          .describe('Visual theme: dark (default) or light'),
+        includeHeader: z
+          .boolean()
+          .optional()
+          .describe('Render top board title banner (default: true)'),
+        includeContent: z
+          .boolean()
+          .optional()
+          .describe('Render card body text previews (default: true)'),
+        includeTags: z
+          .boolean()
+          .optional()
+          .describe('Render card tag pills (default: true)'),
+        includeEdgeLabels: z
+          .boolean()
+          .optional()
+          .describe('Render edge relation and custom label pills (default: true)'),
+        includeBackgroundGrid: z
+          .boolean()
+          .optional()
+          .describe('Render subtle dot grid background (default: true)'),
+        embedImages: z
+          .boolean()
+          .optional()
+          .describe('Embed cover images from CAS media storage as Base64 data URIs (default: true)'),
+      },
+    },
+    async (args) => {
+      try {
+        const graph = await service.getBoardGraph(args.boardId);
+        const imageDataUris =
+          args.embedImages !== false && mediaService
+            ? await collectBoardCoverImageDataUris(graph, mediaService.getMediaStorage())
+            : undefined;
+        const result = renderBoardGraphToSvg(graph, {
+          view: args.view,
+          theme: args.theme,
+          includeHeader: args.includeHeader,
+          includeContent: args.includeContent,
+          includeTags: args.includeTags,
+          includeEdgeLabels: args.includeEdgeLabels,
+          includeBackgroundGrid: args.includeBackgroundGrid,
+          imageDataUris,
+        });
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_board_png',
+    {
+      description:
+        'Render an Ariadeck board directly into a HiDPI PNG (.png) snapshot image and return it as an MCP image block along with filename and dimensions.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the Ariadeck board to snapshot'),
+        view: z
+          .enum(['graph', 'timeline'])
+          .optional()
+          .describe('Snapshot layout view: graph (default) or timeline (flow boards)'),
+        theme: z
+          .enum(['dark', 'light'])
+          .optional()
+          .describe('Visual theme: dark (default) or light'),
+        scale: z
+          .number()
+          .min(1)
+          .max(3)
+          .optional()
+          .describe('Rasterization scale factor 1-3 (default: 2)'),
+        includeHeader: z
+          .boolean()
+          .optional()
+          .describe('Render top board title banner (default: true)'),
+        includeContent: z
+          .boolean()
+          .optional()
+          .describe('Render card body text previews (default: true)'),
+        includeTags: z
+          .boolean()
+          .optional()
+          .describe('Render card tag pills (default: true)'),
+        includeEdgeLabels: z
+          .boolean()
+          .optional()
+          .describe('Render edge relation and custom label pills (default: true)'),
+        includeBackgroundGrid: z
+          .boolean()
+          .optional()
+          .describe('Render subtle dot grid background (default: true)'),
+        embedImages: z
+          .boolean()
+          .optional()
+          .describe('Embed cover images from CAS media storage (default: true)'),
+      },
+    },
+    async (args) => {
+      try {
+        const graph = await service.getBoardGraph(args.boardId);
+        const imageDataUris =
+          args.embedImages !== false && mediaService
+            ? await collectBoardCoverImageDataUris(graph, mediaService.getMediaStorage())
+            : undefined;
+        const result = await renderBoardGraphToPng(graph, {
+          view: args.view,
+          theme: args.theme,
+          scale: args.scale,
+          includeHeader: args.includeHeader,
+          includeContent: args.includeContent,
+          includeTags: args.includeTags,
+          includeEdgeLabels: args.includeEdgeLabels,
+          includeBackgroundGrid: args.includeBackgroundGrid,
+          imageDataUris,
+        });
+        return {
+          content: [
+            {
+              type: 'image' as const,
+              data: Buffer.from(result.png).toString('base64'),
+              mimeType: result.mimeType,
+            },
+            {
+              type: 'text' as const,
+              text: JSON.stringify(
+                {
+                  filename: result.filename,
+                  mimeType: result.mimeType,
+                  width: result.width,
+                  height: result.height,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
       } catch (error) {
         return toolError(error);
       }

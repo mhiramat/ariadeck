@@ -200,4 +200,102 @@ describe('HTTP REST & SSE Bridge', () => {
     controller.abort();
     await reader.cancel().catch(() => undefined);
   });
+
+  it('exports boards in Mermaid, Graphviz DOT, SVG, and PNG formats via REST', async () => {
+    const board = await service.createBoard({ title: 'Export Formats Demo' });
+    const c1 = await service.createCard({
+      boardId: board.id,
+      title: 'Design Spec',
+      content: 'Outline core APIs',
+      posX: 80,
+      posY: 80,
+    });
+    const c2 = await service.createCard({
+      boardId: board.id,
+      title: 'Implementation',
+      content: 'Build and verify',
+      posX: 420,
+      posY: 80,
+    });
+    await service.connectCards(board.id, c1.id, c2.id, 'blocks');
+
+    // Markdown with includeMermaid=true
+    const mdRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/markdown?includeMermaid=true`
+    );
+    expect(mdRes.status).toBe(200);
+    const mdJson = (await mdRes.json()) as { markdown: string };
+    expect(mdJson.markdown).toContain('```mermaid');
+
+    // Mermaid JSON + raw
+    const mmdRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/mermaid?direction=TD&groupByStep=true`
+    );
+    expect(mmdRes.status).toBe(200);
+    const mmdJson = (await mmdRes.json()) as { filename: string; mermaid: string };
+    expect(mmdJson.filename).toBe('ariadeck-export-formats-demo.mmd');
+    expect(mmdJson.mermaid).toContain('flowchart TD');
+
+    const mmdRawRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/mermaid?raw=true`
+    );
+    expect(mmdRawRes.status).toBe(200);
+    expect(mmdRawRes.headers.get('content-disposition')).toContain('.mmd');
+
+    // Graphviz DOT JSON + raw
+    const dotRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/dot?theme=dark&preservePositions=true`
+    );
+    expect(dotRes.status).toBe(200);
+    const dotJson = (await dotRes.json()) as { filename: string; dot: string };
+    expect(dotJson.filename).toBe('ariadeck-export-formats-demo.dot');
+    expect(dotJson.dot).toContain('layout=neato');
+
+    const dotRawRes = await fetch(`${baseUrl}/api/boards/${board.id}/export/dot?raw=true`);
+    expect(dotRawRes.status).toBe(200);
+    expect(dotRawRes.headers.get('content-type')).toContain('text/vnd.graphviz');
+
+    // SVG JSON + raw
+    const svgRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/svg?view=timeline&theme=light`
+    );
+    expect(svgRes.status).toBe(200);
+    const svgJson = (await svgRes.json()) as {
+      filename: string;
+      svg: string;
+      width: number;
+      height: number;
+    };
+    expect(svgJson.filename).toBe('ariadeck-export-formats-demo.svg');
+    expect(svgJson.svg).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
+    expect(svgJson.width).toBeGreaterThan(400);
+
+    const svgRawRes = await fetch(`${baseUrl}/api/boards/${board.id}/export/svg?raw=true`);
+    expect(svgRawRes.status).toBe(200);
+    expect(svgRawRes.headers.get('content-type')).toContain('image/svg+xml');
+
+    // PNG JSON + raw binary
+    const pngJsonRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/png?scale=1&theme=dark`
+    );
+    expect(pngJsonRes.status).toBe(200);
+    const pngJson = (await pngJsonRes.json()) as {
+      filename: string;
+      mimeType: string;
+      width: number;
+      height: number;
+      base64: string;
+    };
+    expect(pngJson.filename).toBe('ariadeck-export-formats-demo.png');
+    expect(pngJson.mimeType).toBe('image/png');
+    expect(Buffer.from(pngJson.base64, 'base64').subarray(0, 4).toString('hex')).toBe('89504e47');
+
+    const pngRawRes = await fetch(
+      `${baseUrl}/api/boards/${board.id}/export/png?scale=1&raw=true`
+    );
+    expect(pngRawRes.status).toBe(200);
+    expect(pngRawRes.headers.get('content-type')).toBe('image/png');
+    const pngBytes = new Uint8Array(await pngRawRes.arrayBuffer());
+    expect(Array.from(pngBytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
 });
