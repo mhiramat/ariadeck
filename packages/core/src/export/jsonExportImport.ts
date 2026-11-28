@@ -1,5 +1,6 @@
 import { CyclicDependencyError, ValidationError } from '../errors.js';
 import { canonicalizeEdgeEndpoints } from '../timeline/timelineLayout.js';
+import { buildBoardExportFilename } from './filename.js';
 import type {
   AttachmentKind,
   BoardGraph,
@@ -97,12 +98,7 @@ export interface ImportBoardOptions {
  * Generates a URL-safe JSON export filename: ariadeck-{board_slug}.json
  */
 export function buildJsonExportFilename(boardTitle: string): string {
-  const slug = boardTitle
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `ariadeck-${slug || 'board'}.json`;
+  return buildBoardExportFilename(boardTitle, 'json');
 }
 
 /**

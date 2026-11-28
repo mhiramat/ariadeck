@@ -20,6 +20,16 @@ import {
   type MarkdownExportResult,
 } from '../export/markdownExport.js';
 import {
+  renderBoardGraphToMermaid,
+  type MermaidExportOptions,
+  type MermaidExportResult,
+} from '../export/mermaidExport.js';
+import {
+  renderBoardGraphToDot,
+  type GraphvizExportOptions,
+  type GraphvizExportResult,
+} from '../export/graphvizExport.js';
+import {
   parseAndValidateBoardJson,
   renderBoardGraphToJson,
   type BoardJsonExport,
@@ -1481,6 +1491,22 @@ export class BoardGraphService {
       exportedAt: this.now(),
       ...options,
     });
+  }
+
+  async exportBoardToMermaid(
+    boardId: string,
+    options?: MermaidExportOptions
+  ): Promise<MermaidExportResult> {
+    const graph = await this.getBoardGraph(boardId);
+    return renderBoardGraphToMermaid(graph, options);
+  }
+
+  async exportBoardToDot(
+    boardId: string,
+    options?: GraphvizExportOptions
+  ): Promise<GraphvizExportResult> {
+    const graph = await this.getBoardGraph(boardId);
+    return renderBoardGraphToDot(graph, options);
   }
 
   // ---------------------------------------------------------------------------

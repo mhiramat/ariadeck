@@ -1,9 +1,12 @@
 import { computeTopologicalSteps, groupCardsByTimelineStep } from '../timeline/timelineLayout.js';
 import type { BoardGraph, Card, CardAttachment, Edge } from '../types/models.js';
+import { buildBoardExportFilename } from './filename.js';
+import { renderBoardGraphToMermaid } from './mermaidExport.js';
 
 export interface MarkdownExportOptions {
   includeTranscripts?: boolean;
   includeMetadata?: boolean;
+  includeMermaid?: boolean;
   exportedAt?: string;
 }
 
@@ -17,12 +20,7 @@ export interface MarkdownExportResult {
  * ariadeck-{board_slug}.md
  */
 export function buildExportFilename(boardTitle: string): string {
-  const slug = boardTitle
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `ariadeck-${slug || 'board'}.md`;
+  return buildBoardExportFilename(boardTitle, 'md');
 }
 
 function escapeYamlString(value: string): string {
@@ -40,6 +38,7 @@ export function renderBoardGraphToMarkdown(
 ): MarkdownExportResult {
   const includeTranscripts = options.includeTranscripts ?? true;
   const includeMetadata = options.includeMetadata ?? true;
+  const includeMermaid = options.includeMermaid ?? false;
   const exportedAt = options.exportedAt ?? new Date().toISOString();
 
   // If any card lacks an explicit timelineOrder, compute topological steps in-memory.
@@ -90,6 +89,11 @@ export function renderBoardGraphToMarkdown(
 
   if (graph.board.description.trim()) {
     lines.push('', graph.board.description.trim());
+  }
+
+  if (includeMermaid) {
+    const diagram = renderBoardGraphToMermaid(graph).mermaid.trimEnd();
+    lines.push('', '## Graph Overview', '', '```mermaid', diagram, '```');
   }
 
   for (const group of stepGroups) {

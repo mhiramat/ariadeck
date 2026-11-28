@@ -86,5 +86,13 @@ describe('Single-File Markdown Export', () => {
       includeTranscripts: false,
     });
     expect(withoutTranscripts.markdown).not.toContain('Audio Transcript');
+
+    // Optional includeMermaid: true embeds a fenced Mermaid overview block
+    const withMermaid = await service.exportBoardToMarkdown(board.id, {
+      includeMermaid: true,
+    });
+    expect(withMermaid.markdown).toContain('## Graph Overview');
+    expect(withMermaid.markdown).toContain('```mermaid');
+    expect(withMermaid.markdown).toContain('flowchart LR');
   });
 });
