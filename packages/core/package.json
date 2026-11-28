@@ -17,6 +17,10 @@
     "./media-node": {
       "types": "./dist/media/NodeMediaStorageAdapter.d.ts",
       "import": "./dist/media/NodeMediaStorageAdapter.js"
+    },
+    "./export-node": {
+      "types": "./dist/export/pngExportNode.d.ts",
+      "import": "./dist/export/pngExportNode.js"
     }
   },
   "scripts": {

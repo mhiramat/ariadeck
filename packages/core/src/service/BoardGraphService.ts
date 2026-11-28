@@ -30,6 +30,11 @@ import {
   type GraphvizExportResult,
 } from '../export/graphvizExport.js';
 import {
+  renderBoardGraphToSvg,
+  type SvgExportOptions,
+  type SvgExportResult,
+} from '../export/svgExport.js';
+import {
   parseAndValidateBoardJson,
   renderBoardGraphToJson,
   type BoardJsonExport,
@@ -1507,6 +1512,14 @@ export class BoardGraphService {
   ): Promise<GraphvizExportResult> {
     const graph = await this.getBoardGraph(boardId);
     return renderBoardGraphToDot(graph, options);
+  }
+
+  async exportBoardToSvg(
+    boardId: string,
+    options?: SvgExportOptions
+  ): Promise<SvgExportResult> {
+    const graph = await this.getBoardGraph(boardId);
+    return renderBoardGraphToSvg(graph, options);
   }
 
   // ---------------------------------------------------------------------------

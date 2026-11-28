@@ -94,6 +94,10 @@ export class MediaService {
     return this.maxImageBytes;
   }
 
+  getMediaStorage(): MediaStorageAdapter {
+    return this.mediaStorage;
+  }
+
   /**
    * Validates, hashes, stores, and attaches a JPEG/PNG image to an existing card.
    * Automatically switches a standard card to image_cover on its first image when
