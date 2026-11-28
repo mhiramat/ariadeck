@@ -15,6 +15,7 @@
     "dev:mcp": "pnpm --filter @ariadeck/mcp-server dev",
     "dev:desktop": "pnpm --filter @ariadeck/desktop dev",
     "dev:android": "pnpm --filter @ariadeck/android dev",
+    "install:cli": "bash scripts/ariadeck --install",
     "install:skill:antigravity": "bash scripts/install-antigravity-skill.sh"
   }
 }

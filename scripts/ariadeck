@@ -1,0 +1,296 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve symlinks so installing a symlink in ~/.local/bin/ariadeck works from any directory.
+SOURCE="${BASH_SOURCE[0]}"
+while [[ -L "${SOURCE}" ]]; do
+  DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+  SOURCE="$(readlink "${SOURCE}")"
+  [[ "${SOURCE}" != /* ]] && SOURCE="${DIR}/${SOURCE}"
+done
+SCRIPT_DIR="$(cd -P "$(dirname "${SOURCE}")" && pwd)"
+REPO_ROOT="$(cd -P "${SCRIPT_DIR}/.." && pwd)"
+
+CORE_DIST="${REPO_ROOT}/packages/core/dist/index.js"
+MCP_CLI_DIST="${REPO_ROOT}/packages/mcp-server/dist/cli.js"
+DESKTOP_DIST_DIR="${REPO_ROOT}/apps/desktop/dist"
+
+PORT="${ARIADECK_PORT:-3456}"
+DEV_MODE=false
+MCP_STDIO=false
+NO_OPEN=false
+NO_AUTH=false
+ALLOW_REMOTE=false
+FORCE_BUILD=false
+ACTION="run"
+BIN_DIR="${XDG_BIN_HOME:-${HOME}/.local/bin}"
+
+usage() {
+  cat <<'EOF'
+Usage: ariadeck [command] [options]
+
+Launch Ariadeck (Desktop UI + HTTP/SSE API + Streamable HTTP MCP server) in a
+single local process, or manage the CLI symlink.
+
+Commands:
+  install              Symlink `ariadeck` into ~/.local/bin (or --bin-dir)
+  uninstall            Remove the installed `ariadeck` symlink
+  mcp                  Run the stdio MCP server (same as --mcp-stdio)
+
+Options:
+  -p, --port <port>    HTTP / UI port (default: $ARIADECK_PORT or 3456)
+  --db <path>          SQLite database path (sets ARIADECK_DB_PATH)
+  --media-dir <dir>    Media CAS directory (sets ARIADECK_MEDIA_DIR)
+  --dev                Run hot-reload development servers (pnpm dev)
+  --mcp-stdio          Run in stdio MCP server mode (no HTTP/UI)
+  --no-open            Do not automatically open the browser on startup
+  --no-auth            Disable loopback-only token authentication
+  --allow-remote       Bind beyond 127.0.0.1 (token auth enforced)
+  --build              Rebuild workspace packages before starting
+  --install            Alias for `install`
+  --uninstall          Alias for `uninstall`
+  --bin-dir <dir>      Target directory for install/uninstall (default: ~/.local/bin)
+  -h, --help           Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    install|--install)
+      ACTION="install"
+      shift
+      ;;
+    uninstall|--uninstall)
+      ACTION="uninstall"
+      shift
+      ;;
+    mcp|--mcp-stdio)
+      MCP_STDIO=true
+      shift
+      ;;
+    -p|--port)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: $1 requires a port number." >&2
+        exit 1
+      fi
+      PORT="$2"
+      shift 2
+      ;;
+    --port=*)
+      PORT="${1#*=}"
+      shift
+      ;;
+    --db)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --db requires a file path." >&2
+        exit 1
+      fi
+      export ARIADECK_DB_PATH="$2"
+      shift 2
+      ;;
+    --db=*)
+      export ARIADECK_DB_PATH="${1#*=}"
+      shift
+      ;;
+    --media-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --media-dir requires a directory path." >&2
+        exit 1
+      fi
+      export ARIADECK_MEDIA_DIR="$2"
+      shift 2
+      ;;
+    --media-dir=*)
+      export ARIADECK_MEDIA_DIR="${1#*=}"
+      shift
+      ;;
+    --dev)
+      DEV_MODE=true
+      shift
+      ;;
+    --no-open)
+      NO_OPEN=true
+      shift
+      ;;
+    --no-auth)
+      NO_AUTH=true
+      shift
+      ;;
+    --allow-remote)
+      ALLOW_REMOTE=true
+      shift
+      ;;
+    --build)
+      FORCE_BUILD=true
+      shift
+      ;;
+    --bin-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --bin-dir requires a directory path." >&2
+        exit 1
+      fi
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --bin-dir=*)
+      BIN_DIR="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Error: unknown option or command: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "${ACTION}" == "install" ]]; then
+  mkdir -p "${BIN_DIR}"
+  TARGET="${BIN_DIR}/ariadeck"
+  ln -sf "${SCRIPT_DIR}/ariadeck" "${TARGET}"
+  echo "Installed Ariadeck CLI symlink: ${TARGET} -> ${SCRIPT_DIR}/ariadeck"
+  case ":${PATH}:" in
+    *":${BIN_DIR}:"*) ;;
+    *)
+      echo "Note: ${BIN_DIR} is not currently in your PATH. Add it to your shell profile:"
+      echo "  export PATH=\"${BIN_DIR}:\$PATH\""
+      ;;
+  esac
+  exit 0
+fi
+
+if [[ "${ACTION}" == "uninstall" ]]; then
+  TARGET="${BIN_DIR}/ariadeck"
+  if [[ -L "${TARGET}" || -e "${TARGET}" ]]; then
+    rm -f "${TARGET}"
+    echo "Removed Ariadeck CLI: ${TARGET}"
+  else
+    echo "Ariadeck CLI not found at: ${TARGET}"
+  fi
+  exit 0
+fi
+
+if [[ "${ALLOW_REMOTE}" == true && "${NO_AUTH}" == true ]]; then
+  echo "Error: --no-auth cannot be combined with --allow-remote." >&2
+  exit 1
+fi
+
+ensure_built() {
+  local needs_build="${FORCE_BUILD}"
+  if [[ ! -f "${CORE_DIST}" || ! -f "${MCP_CLI_DIST}" ]]; then
+    needs_build=true
+  fi
+  if [[ "${MCP_STDIO}" == false && "${DEV_MODE}" == false && ! -f "${DESKTOP_DIST_DIR}/index.html" ]]; then
+    needs_build=true
+  fi
+  if [[ "${needs_build}" == true ]]; then
+    echo "[ariadeck] Building workspace packages..." >&2
+    (cd "${REPO_ROOT}" && pnpm build) >&2
+  fi
+}
+
+if [[ "${MCP_STDIO}" == true ]]; then
+  ensure_built
+  exec node "${MCP_CLI_DIST}"
+fi
+
+open_browser_url() {
+  local url="$1"
+  if command -v xdg-open >/dev/null 2>&1; then
+    if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+      nohup xdg-open "${url}" >/dev/null 2>&1 &
+    fi
+  elif command -v open >/dev/null 2>&1; then
+    open "${url}" >/dev/null 2>&1 &
+  fi
+}
+
+resolve_auth_token() {
+  if [[ "${NO_AUTH}" == true || "${ARIADECK_NO_AUTH:-false}" == "true" ]]; then
+    return 0
+  fi
+  if [[ -n "${ARIADECK_AUTH_TOKEN:-}" ]]; then
+    printf '%s' "${ARIADECK_AUTH_TOKEN}"
+    return 0
+  fi
+  local token_file="${ARIADECK_AUTH_TOKEN_FILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/ariadeck/auth-token}"
+  if [[ -f "${token_file}" ]]; then
+    tr -d '\r\n' < "${token_file}"
+  fi
+}
+
+wait_and_open_browser() {
+  local server_pid="$1"
+  local health_url="$2"
+  local ui_base_url="$3"
+
+  for _ in $(seq 1 60); do
+    if ! kill -0 "${server_pid}" 2>/dev/null; then
+      return 0
+    fi
+    if node -e "fetch(process.argv[1]).then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))" "${health_url}" 2>/dev/null; then
+      local token
+      token="$(resolve_auth_token || true)"
+      if [[ -n "${token}" ]]; then
+        open_browser_url "${ui_base_url}/#token=${token}"
+      else
+        open_browser_url "${ui_base_url}/"
+      fi
+      return 0
+    fi
+    sleep 0.25
+  done
+}
+
+export ARIADECK_PORT="${PORT}"
+
+if [[ "${DEV_MODE}" == true ]]; then
+  if [[ "${NO_AUTH}" == true ]]; then
+    export ARIADECK_NO_AUTH="true"
+  fi
+  if [[ "${ALLOW_REMOTE}" == true ]]; then
+    export ARIADECK_ALLOW_REMOTE="true"
+  fi
+  echo "[ariadeck] Starting hot-reload development servers..." >&2
+  cd "${REPO_ROOT}"
+  pnpm dev &
+  SERVER_PID=$!
+  trap 'kill -TERM "${SERVER_PID}" 2>/dev/null || true' INT TERM
+  if [[ "${NO_OPEN}" == false ]]; then
+    UI_PORT="${ARIADECK_DESKTOP_PORT:-5173}"
+    wait_and_open_browser "${SERVER_PID}" "http://127.0.0.1:${PORT}/api/health" "http://127.0.0.1:${UI_PORT}" &
+  fi
+  wait "${SERVER_PID}"
+  exit $?
+fi
+
+ensure_built
+
+SERVER_ARGS=(--http --port "${PORT}" --ui-dir "${DESKTOP_DIST_DIR}")
+if [[ "${NO_AUTH}" == true ]]; then
+  SERVER_ARGS+=(--no-auth)
+fi
+if [[ "${ALLOW_REMOTE}" == true ]]; then
+  SERVER_ARGS+=(--allow-remote)
+fi
+
+node "${MCP_CLI_DIST}" "${SERVER_ARGS[@]}" &
+SERVER_PID=$!
+
+cleanup() {
+  if kill -0 "${SERVER_PID}" 2>/dev/null; then
+    kill -TERM "${SERVER_PID}" 2>/dev/null || true
+    wait "${SERVER_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup INT TERM
+
+if [[ "${NO_OPEN}" == false ]]; then
+  wait_and_open_browser "${SERVER_PID}" "http://127.0.0.1:${PORT}/api/health" "http://127.0.0.1:${PORT}" &
+fi
+
+wait "${SERVER_PID}"

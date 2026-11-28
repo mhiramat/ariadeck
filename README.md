@@ -63,9 +63,27 @@ pnpm build
 
 ## Usage
 
-### 1. Run the Backend & Desktop UI Locally
+### 1. Launch Ariadeck with the `ariadeck` Command
 
-Start both the backend HTTP/SSE/MCP server (with automatic restart via `tsx watch`) and the Desktop Vite dev server concurrently with a single command:
+Use the bundled `scripts/ariadeck` launcher to build (if needed), start a single local server hosting both the Desktop UI and the HTTP/SSE/MCP backend on `http://127.0.0.1:3456`, and open your browser with one-click authentication:
+
+```bash
+./scripts/ariadeck
+```
+
+Install `ariadeck` into `~/.local/bin/ariadeck` so you can run it from any directory:
+
+```bash
+pnpm run install:cli   # or: ./scripts/ariadeck install
+ariadeck               # launch single-process UI + API + MCP server & open browser
+ariadeck --dev         # launch hot-reload Vite + tsx watch dev servers
+ariadeck --no-open     # start without opening a browser tab
+ariadeck --port 4000   # override HTTP / UI port
+ariadeck mcp           # run stdio MCP server directly
+ariadeck --help        # show all options
+```
+
+Or run the hot-reload development servers directly with `pnpm`:
 
 ```bash
 pnpm dev
@@ -78,7 +96,7 @@ pnpm dev:mcp      # Backend HTTP/SSE/MCP bridge on http://127.0.0.1:3456
 pnpm dev:desktop  # Desktop web UI on http://localhost:5173 (proxies /api -> :3456)
 ```
 
-> **First-time sign-in**: On startup, `ariadeck-mcp --http` automatically creates a user-private access token at `~/.config/ariadeck/auth-token` (`0600`) and prints a one-click `http://127.0.0.1:5173/#token=<token>` URL. Opening that URL (or picking the token file in the **Sign in to Ariadeck** screen) exchanges the token for an `HttpOnly` session cookie.
+> **First-time sign-in**: On startup, `ariadeck-mcp --http` automatically creates a user-private access token at `~/.config/ariadeck/auth-token` (`0600`) and prints a one-click `http://127.0.0.1:<port>/#token=<token>` URL (`3456` via `ariadeck`, `5173` via `pnpm dev`). Opening that URL (or picking the token file in the **Sign in to Ariadeck** screen) exchanges the token for an `HttpOnly` session cookie.
 
 In the Desktop UI:
 
