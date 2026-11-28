@@ -14,13 +14,25 @@ import type {
   EdgeDirection,
   EdgeStyleVariant,
   GraphEvent,
+  GraphvizExportOptions,
+  GraphvizExportResult,
   ImageAttachmentResult,
   JsonExportResult,
   MarkdownExportResult,
+  MermaidExportOptions,
+  MermaidExportResult,
   RelationType,
   SplitSubCardInput,
+  SvgExportResult,
 } from '@ariadeck/core';
-import { createAriadeckApiClient, type AriadeckApiClient } from '../api/client.ts';
+import {
+  createAriadeckApiClient,
+  type AriadeckApiClient,
+  type MarkdownExportApiOptions,
+  type PngExportApiOptions,
+  type PngExportApiResult,
+  type SnapshotExportApiOptions,
+} from '../api/client.ts';
 
 export type DesktopViewMode = 'graph' | 'timeline';
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
@@ -44,6 +56,7 @@ export interface BoardStoreState {
   lightboxState: LightboxState | null;
   boardListOpen: boolean;
   conflictModalOpen: boolean;
+  exportModalOpen: boolean;
   conflicts: ConflictRecord[];
   syncConfigured: boolean;
   syncing: boolean;
@@ -171,15 +184,48 @@ export interface BoardStoreState {
   computeTimelineLayout: () => Promise<void>;
   moveCardToTimelineStep: (cardId: string, step: number) => Promise<void>;
   setConflictModalOpen: (open: boolean) => void;
+  setExportModalOpen: (open: boolean) => void;
   triggerSync: () => Promise<void>;
   resolveConflict: (conflictId: string, action: ConflictResolutionAction) => Promise<void>;
-  exportMarkdown: () => Promise<MarkdownExportResult | null>;
+  fetchExportMarkdown: (options?: MarkdownExportApiOptions) => Promise<MarkdownExportResult | null>;
+  fetchExportMermaid: (options?: MermaidExportOptions) => Promise<MermaidExportResult | null>;
+  fetchExportDot: (options?: GraphvizExportOptions) => Promise<GraphvizExportResult | null>;
+  fetchExportSvg: (options?: SnapshotExportApiOptions) => Promise<SvgExportResult | null>;
+  fetchExportPng: (options?: PngExportApiOptions) => Promise<PngExportApiResult | null>;
+  exportMarkdown: (options?: MarkdownExportApiOptions) => Promise<MarkdownExportResult | null>;
+  exportMermaid: (options?: MermaidExportOptions) => Promise<MermaidExportResult | null>;
+  exportDot: (options?: GraphvizExportOptions) => Promise<GraphvizExportResult | null>;
+  exportSvg: (options?: SnapshotExportApiOptions) => Promise<SvgExportResult | null>;
+  exportPng: (options?: PngExportApiOptions) => Promise<PngExportApiResult | null>;
   exportJson: () => Promise<JsonExportResult | null>;
   importJson: (jsonText: string) => Promise<BoardGraph | null>;
 
   startEventStream: () => () => void;
   pushToast: (kind: ToastNotification['kind'], message: string) => void;
   dismissToast: (id: string) => void;
+}
+
+export function triggerBrowserDownload(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function base64ToBlob(base64: string, mimeType: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType });
 }
 
 export function consumeUrlFragmentToken(): string | null {
@@ -216,6 +262,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     lightboxState: null,
     boardListOpen: false,
     conflictModalOpen: false,
+    exportModalOpen: false,
     conflicts: [],
     syncConfigured: false,
     syncing: false,
@@ -745,6 +792,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     },
 
     setConflictModalOpen: (open) => set({ conflictModalOpen: open }),
+    setExportModalOpen: (open) => set({ exportModalOpen: open }),
 
     triggerSync: async () => {
       const boardId = get().activeBoardId;
@@ -794,31 +842,126 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
-    exportMarkdown: async () => {
+    fetchExportMarkdown: async (options) => {
       const boardId = get().activeBoardId;
       if (!boardId) return null;
       try {
-        const result = await api.exportBoardMarkdown(boardId, true);
-        if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          const blob = new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = result.filename;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
-        }
-        get().pushToast('success', `Exported ${result.filename}`);
-        return result;
+        return await api.exportBoardMarkdown(boardId, options ?? { includeTranscripts: true });
       } catch (error) {
         get().pushToast(
           'error',
-          error instanceof Error ? error.message : 'Failed to export Markdown.'
+          error instanceof Error ? error.message : 'Failed to generate Markdown export.'
         );
         return null;
       }
+    },
+
+    fetchExportMermaid: async (options) => {
+      const boardId = get().activeBoardId;
+      if (!boardId) return null;
+      try {
+        return await api.exportBoardMermaid(boardId, options);
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to generate Mermaid export.'
+        );
+        return null;
+      }
+    },
+
+    fetchExportDot: async (options) => {
+      const boardId = get().activeBoardId;
+      if (!boardId) return null;
+      try {
+        return await api.exportBoardDot(boardId, options);
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to generate Graphviz DOT export.'
+        );
+        return null;
+      }
+    },
+
+    fetchExportSvg: async (options) => {
+      const boardId = get().activeBoardId;
+      if (!boardId) return null;
+      try {
+        return await api.exportBoardSvg(boardId, options);
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to generate SVG snapshot.'
+        );
+        return null;
+      }
+    },
+
+    fetchExportPng: async (options) => {
+      const boardId = get().activeBoardId;
+      if (!boardId) return null;
+      try {
+        return await api.exportBoardPng(boardId, options);
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to generate PNG snapshot.'
+        );
+        return null;
+      }
+    },
+
+    exportMarkdown: async (options) => {
+      const result = await get().fetchExportMarkdown(options);
+      if (!result) return null;
+      triggerBrowserDownload(
+        new Blob([result.markdown], { type: 'text/markdown;charset=utf-8' }),
+        result.filename
+      );
+      get().pushToast('success', `Exported ${result.filename}`);
+      return result;
+    },
+
+    exportMermaid: async (options) => {
+      const result = await get().fetchExportMermaid(options);
+      if (!result) return null;
+      triggerBrowserDownload(
+        new Blob([result.mermaid], { type: 'text/plain;charset=utf-8' }),
+        result.filename
+      );
+      get().pushToast('success', `Exported ${result.filename}`);
+      return result;
+    },
+
+    exportDot: async (options) => {
+      const result = await get().fetchExportDot(options);
+      if (!result) return null;
+      triggerBrowserDownload(
+        new Blob([result.dot], { type: 'text/vnd.graphviz;charset=utf-8' }),
+        result.filename
+      );
+      get().pushToast('success', `Exported ${result.filename}`);
+      return result;
+    },
+
+    exportSvg: async (options) => {
+      const result = await get().fetchExportSvg(options);
+      if (!result) return null;
+      triggerBrowserDownload(
+        new Blob([result.svg], { type: 'image/svg+xml;charset=utf-8' }),
+        result.filename
+      );
+      get().pushToast('success', `Exported ${result.filename}`);
+      return result;
+    },
+
+    exportPng: async (options) => {
+      const result = await get().fetchExportPng(options);
+      if (!result) return null;
+      triggerBrowserDownload(base64ToBlob(result.base64, result.mimeType), result.filename);
+      get().pushToast('success', `Exported ${result.filename}`);
+      return result;
     },
 
     exportJson: async () => {
@@ -826,23 +969,16 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       if (!boardId) return null;
       try {
         const result = await api.exportBoardJson(boardId);
-        if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
-          const blob = new Blob([result.json], { type: 'application/json;charset=utf-8' });
-          const url = URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = result.filename;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          URL.revokeObjectURL(url);
-        }
-        get().pushToast('success', `Exported ${result.filename}`);
+        triggerBrowserDownload(
+          new Blob([result.json], { type: 'application/json;charset=utf-8' }),
+          result.filename
+        );
+        get().pushToast('success', `Saved ${result.filename}`);
         return result;
       } catch (error) {
         get().pushToast(
           'error',
-          error instanceof Error ? error.message : 'Failed to export JSON.'
+          error instanceof Error ? error.message : 'Failed to save board.'
         );
         return null;
       }

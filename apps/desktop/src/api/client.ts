@@ -14,17 +14,52 @@ import type {
   Edge,
   EdgeDirection,
   EdgeStyleVariant,
+  ExportTheme,
   GraphEvent,
+  GraphvizExportOptions,
+  GraphvizExportResult,
   ImageAttachmentResult,
   JsonExportResult,
   MarkdownExportResult,
+  MermaidExportOptions,
+  MermaidExportResult,
   RelationType,
+  SnapshotViewMode,
   SplitCardResult,
   SplitEdgeInheritance,
   SplitSubCardInput,
+  SvgExportResult,
   SyncBoardResult,
   TimelineSortResult,
 } from '@ariadeck/core';
+
+export interface MarkdownExportApiOptions {
+  includeTranscripts?: boolean;
+  includeMermaid?: boolean;
+}
+
+export interface SnapshotExportApiOptions {
+  view?: SnapshotViewMode;
+  theme?: ExportTheme;
+  includeHeader?: boolean;
+  includeContent?: boolean;
+  includeTags?: boolean;
+  includeEdgeLabels?: boolean;
+  includeBackgroundGrid?: boolean;
+  embedImages?: boolean;
+}
+
+export interface PngExportApiOptions extends SnapshotExportApiOptions {
+  scale?: number;
+}
+
+export interface PngExportApiResult {
+  filename: string;
+  mimeType: 'image/png';
+  width: number;
+  height: number;
+  base64: string;
+}
 
 export function buildMediaThumbUrl(attachmentId: string, baseUrl = ''): string {
   return `${baseUrl}/api/media/attachments/${encodeURIComponent(attachmentId)}/thumb`;
@@ -153,7 +188,26 @@ export interface AriadeckApiClient {
     }
   ): Promise<SplitCardResult>;
   computeTimelineLayout(boardId: string): Promise<TimelineSortResult>;
-  exportBoardMarkdown(boardId: string, includeTranscripts?: boolean): Promise<MarkdownExportResult>;
+  exportBoardMarkdown(
+    boardId: string,
+    options?: boolean | MarkdownExportApiOptions
+  ): Promise<MarkdownExportResult>;
+  exportBoardMermaid(
+    boardId: string,
+    options?: MermaidExportOptions
+  ): Promise<MermaidExportResult>;
+  exportBoardDot(
+    boardId: string,
+    options?: GraphvizExportOptions
+  ): Promise<GraphvizExportResult>;
+  exportBoardSvg(
+    boardId: string,
+    options?: SnapshotExportApiOptions
+  ): Promise<SvgExportResult>;
+  exportBoardPng(
+    boardId: string,
+    options?: PngExportApiOptions
+  ): Promise<PngExportApiResult>;
   exportBoardJson(boardId: string): Promise<JsonExportResult>;
   importBoardJson(json: string, titleOverride?: string): Promise<BoardGraph>;
   listConflicts(boardId: string): Promise<{ conflicts: ConflictRecord[]; syncConfigured: boolean }>;
@@ -353,10 +407,99 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
       request<TimelineSortResult>(`/api/boards/${boardId}/timeline/compute`, {
         method: 'POST',
       }),
-    exportBoardMarkdown: (boardId, includeTranscripts = true) =>
-      request<MarkdownExportResult>(
-        `/api/boards/${boardId}/export/markdown?includeTranscripts=${String(includeTranscripts)}`
-      ),
+    exportBoardMarkdown: (boardId, options = true) => {
+      const normalized: MarkdownExportApiOptions =
+        typeof options === 'boolean' ? { includeTranscripts: options } : options;
+      const params = new URLSearchParams();
+      if (normalized.includeTranscripts !== undefined) {
+        params.set('includeTranscripts', String(normalized.includeTranscripts));
+      }
+      if (normalized.includeMermaid !== undefined) {
+        params.set('includeMermaid', String(normalized.includeMermaid));
+      }
+      const qs = params.toString();
+      return request<MarkdownExportResult>(
+        `/api/boards/${boardId}/export/markdown${qs ? `?${qs}` : ''}`
+      );
+    },
+    exportBoardMermaid: (boardId, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.direction) params.set('direction', options.direction);
+      if (options.groupByStep !== undefined) params.set('groupByStep', String(options.groupByStep));
+      if (options.includeStyles !== undefined) {
+        params.set('includeStyles', String(options.includeStyles));
+      }
+      if (options.includeStatus !== undefined) {
+        params.set('includeStatus', String(options.includeStatus));
+      }
+      const qs = params.toString();
+      return request<MermaidExportResult>(
+        `/api/boards/${boardId}/export/mermaid${qs ? `?${qs}` : ''}`
+      );
+    },
+    exportBoardDot: (boardId, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.rankdir) params.set('rankdir', options.rankdir);
+      if (options.theme) params.set('theme', options.theme);
+      if (options.groupByStep !== undefined) params.set('groupByStep', String(options.groupByStep));
+      if (options.preservePositions !== undefined) {
+        params.set('preservePositions', String(options.preservePositions));
+      }
+      if (options.includeMetadata !== undefined) {
+        params.set('includeMetadata', String(options.includeMetadata));
+      }
+      const qs = params.toString();
+      return request<GraphvizExportResult>(
+        `/api/boards/${boardId}/export/dot${qs ? `?${qs}` : ''}`
+      );
+    },
+    exportBoardSvg: (boardId, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.view) params.set('view', options.view);
+      if (options.theme) params.set('theme', options.theme);
+      if (options.includeHeader !== undefined) {
+        params.set('includeHeader', String(options.includeHeader));
+      }
+      if (options.includeContent !== undefined) {
+        params.set('includeContent', String(options.includeContent));
+      }
+      if (options.includeTags !== undefined) params.set('includeTags', String(options.includeTags));
+      if (options.includeEdgeLabels !== undefined) {
+        params.set('includeEdgeLabels', String(options.includeEdgeLabels));
+      }
+      if (options.includeBackgroundGrid !== undefined) {
+        params.set('includeBackgroundGrid', String(options.includeBackgroundGrid));
+      }
+      if (options.embedImages !== undefined) {
+        params.set('embedImages', String(options.embedImages));
+      }
+      const qs = params.toString();
+      return request<SvgExportResult>(`/api/boards/${boardId}/export/svg${qs ? `?${qs}` : ''}`);
+    },
+    exportBoardPng: (boardId, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.view) params.set('view', options.view);
+      if (options.theme) params.set('theme', options.theme);
+      if (options.scale !== undefined) params.set('scale', String(options.scale));
+      if (options.includeHeader !== undefined) {
+        params.set('includeHeader', String(options.includeHeader));
+      }
+      if (options.includeContent !== undefined) {
+        params.set('includeContent', String(options.includeContent));
+      }
+      if (options.includeTags !== undefined) params.set('includeTags', String(options.includeTags));
+      if (options.includeEdgeLabels !== undefined) {
+        params.set('includeEdgeLabels', String(options.includeEdgeLabels));
+      }
+      if (options.includeBackgroundGrid !== undefined) {
+        params.set('includeBackgroundGrid', String(options.includeBackgroundGrid));
+      }
+      if (options.embedImages !== undefined) {
+        params.set('embedImages', String(options.embedImages));
+      }
+      const qs = params.toString();
+      return request<PngExportApiResult>(`/api/boards/${boardId}/export/png${qs ? `?${qs}` : ''}`);
+    },
     exportBoardJson: (boardId) =>
       request<JsonExportResult>(`/api/boards/${boardId}/export/json`),
     importBoardJson: async (json, titleOverride) => {

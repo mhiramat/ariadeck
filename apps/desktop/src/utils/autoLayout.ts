@@ -1,10 +1,14 @@
 import {
   computeTopologicalSteps,
-  type BoardType,
+  resolveEdgeHandles,
   type Card,
   type Edge,
+  type EdgeHandlePair,
+  type HandleSide,
   type RelationType,
 } from '@ariadeck/core';
+
+export { resolveEdgeHandles, type EdgeHandlePair, type HandleSide };
 
 export interface CardLayoutPosition {
   cardId: string;
@@ -15,13 +19,6 @@ export interface CardLayoutPosition {
 export interface CardDimensions {
   width: number;
   height: number;
-}
-
-export type HandleSide = 'left' | 'right' | 'top' | 'bottom';
-
-export interface EdgeHandlePair {
-  sourceHandle: HandleSide;
-  targetHandle: HandleSide;
 }
 
 export interface EdgeOcclusionOptions {
@@ -79,49 +76,6 @@ interface BezierOcclusionHit {
   penetrationPx: number;
   curveMinY: number;
   curveMaxY: number;
-}
-
-/**
- * Selects the handle sides used to render an edge between two cards.
- * Shared between GraphCanvas rendering and auto-layout occlusion analysis so
- * layout geometry matches the rendered Bezier curves.
- */
-export function resolveEdgeHandles(
-  relationType: RelationType,
-  srcPos: { x: number; y: number } | undefined,
-  tgtPos: { x: number; y: number } | undefined,
-  boardType: BoardType = 'flow'
-): EdgeHandlePair {
-  if (boardType === 'flat' && srcPos && tgtPos) {
-    const dx = tgtPos.x - srcPos.x;
-    const dy = tgtPos.y - srcPos.y;
-    if (Math.abs(dx) >= Math.abs(dy)) {
-      return dx >= 0
-        ? { sourceHandle: 'right', targetHandle: 'left' }
-        : { sourceHandle: 'left', targetHandle: 'right' };
-    }
-    return dy >= 0
-      ? { sourceHandle: 'bottom', targetHandle: 'top' }
-      : { sourceHandle: 'top', targetHandle: 'bottom' };
-  }
-
-  if (relationType === 'jump_back') {
-    return { sourceHandle: 'bottom', targetHandle: 'bottom' };
-  }
-
-  if (relationType !== 'relates_to') {
-    return { sourceHandle: 'right', targetHandle: 'left' };
-  }
-  if (!srcPos || !tgtPos) {
-    return { sourceHandle: 'bottom', targetHandle: 'top' };
-  }
-  if (srcPos.y + 40 < tgtPos.y) {
-    return { sourceHandle: 'bottom', targetHandle: 'top' };
-  }
-  if (srcPos.y > tgtPos.y + 40) {
-    return { sourceHandle: 'top', targetHandle: 'bottom' };
-  }
-  return { sourceHandle: 'top', targetHandle: 'top' };
 }
 
 function estimateCardDimensions(

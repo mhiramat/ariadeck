@@ -11,7 +11,7 @@ import {
   X,
   Download,
   Upload,
-  FileJson,
+  Save,
   Cloud,
   AlertTriangle,
   LogOut,
@@ -36,8 +36,8 @@ export function AppHeader() {
   const updateBoard = useBoardStore((s) => s.updateBoard);
   const toggleBoardList = useBoardStore((s) => s.toggleBoardList);
   const setConflictModalOpen = useBoardStore((s) => s.setConflictModalOpen);
+  const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
   const triggerSync = useBoardStore((s) => s.triggerSync);
-  const exportMarkdown = useBoardStore((s) => s.exportMarkdown);
   const exportJson = useBoardStore((s) => s.exportJson);
   const importJson = useBoardStore((s) => s.importJson);
   const logout = useBoardStore((s) => s.logout);
@@ -191,26 +191,12 @@ export function AppHeader() {
                 disabled={!activeBoardId}
                 onClick={() => {
                   setMenuOpen(false);
-                  void exportMarkdown();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
-              >
-                <Download className="h-3.5 w-3.5 text-sky-400" />
-                Export MD
-              </button>
-
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!activeBoardId}
-                onClick={() => {
-                  setMenuOpen(false);
                   void exportJson();
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
               >
-                <FileJson className="h-3.5 w-3.5 text-amber-400" />
-                Export JSON
+                <Save className="h-3.5 w-3.5 text-amber-400" />
+                Save...
               </button>
 
               <button
@@ -223,7 +209,23 @@ export function AppHeader() {
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white"
               >
                 <Upload className="h-3.5 w-3.5 text-violet-400" />
-                Import JSON
+                Load...
+              </button>
+
+              <div className="my-1 h-px bg-slate-800" />
+
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!activeBoardId}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setExportModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white disabled:opacity-40"
+              >
+                <Download className="h-3.5 w-3.5 text-sky-400" />
+                Export...
               </button>
             </div>
           )}

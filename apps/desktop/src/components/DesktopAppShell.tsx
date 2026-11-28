@@ -5,6 +5,7 @@ import { AppHeader } from './AppHeader.tsx';
 import { AuthGate } from './AuthGate.tsx';
 import { BoardListPanel } from './BoardListPanel.tsx';
 import { ConflictResolverModal } from './ConflictResolverModal.tsx';
+import { ExportBoardModal } from './ExportBoardModal.tsx';
 import { GraphCanvas } from './GraphCanvas.tsx';
 import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 import { InspectorPanel } from './InspectorPanel.tsx';
@@ -69,6 +70,8 @@ export function DesktopAppShell() {
   const selectCard = useBoardStore((s) => s.selectCard);
   const lightboxState = useBoardStore((s) => s.lightboxState);
   const closeLightbox = useBoardStore((s) => s.closeLightbox);
+  const exportModalOpen = useBoardStore((s) => s.exportModalOpen);
+  const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
 
   useEffect(() => {
     void initialize();
@@ -89,6 +92,8 @@ export function DesktopAppShell() {
       if (event.key === 'Escape') {
         if (lightboxState) {
           closeLightbox();
+        } else if (exportModalOpen) {
+          setExportModalOpen(false);
         } else {
           selectCard(null);
         }
@@ -96,7 +101,7 @@ export function DesktopAppShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxState, closeLightbox, selectCard]);
+  }, [lightboxState, closeLightbox, exportModalOpen, setExportModalOpen, selectCard]);
 
   if (authRequired && !authenticated) {
     return <AuthGate />;
@@ -113,6 +118,7 @@ export function DesktopAppShell() {
 
         <InspectorPanel />
         <ConflictResolverModal />
+        <ExportBoardModal />
         <ImageLightboxModal />
 
         {toasts.length > 0 && (

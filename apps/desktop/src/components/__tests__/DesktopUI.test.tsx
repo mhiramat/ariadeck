@@ -80,18 +80,14 @@ describe('Desktop UI Components', () => {
     expect(useBoardStore.getState().boardListOpen).toBe(true);
   });
 
-  it('triggers Markdown export, JSON export, and JSON import from the Ariadeck brand menu', async () => {
-    const exportMdSpy = vi.fn().mockResolvedValue({
-      filename: 'ariadeck-story-arc.md',
-      markdown: '# Story Arc',
-    });
+  it('triggers Save..., Load..., and Export... from the Ariadeck brand menu', async () => {
     const exportJsonSpy = vi.fn().mockResolvedValue({
       filename: 'ariadeck-story-arc.json',
       json: '{}',
     });
     const importJsonSpy = vi.fn().mockResolvedValue(sampleGraph);
     useBoardStore.setState({
-      exportMarkdown: exportMdSpy,
+      exportModalOpen: false,
       exportJson: exportJsonSpy,
       importJson: importJsonSpy,
     });
@@ -99,12 +95,12 @@ describe('Desktop UI Components', () => {
     render(<AppHeader />);
 
     fireEvent.click(screen.getByRole('button', { name: /Ariadeck/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /Export MD/i }));
-    expect(exportMdSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Save\.\.\./i }));
+    expect(exportJsonSpy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Ariadeck/i }));
-    fireEvent.click(screen.getByRole('menuitem', { name: /Export JSON/i }));
-    expect(exportJsonSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('menuitem', { name: /Export\.\.\./i }));
+    expect(useBoardStore.getState().exportModalOpen).toBe(true);
 
     const fileInput = screen.getByLabelText('Import board JSON file');
     const mockFile = {
