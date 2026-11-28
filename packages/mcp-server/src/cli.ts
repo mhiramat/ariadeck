@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
@@ -26,12 +26,28 @@ import {
   restrictSqliteFilePermissions,
 } from './userPaths.js';
 
+function getArgValue(argv: string[], flag: string): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const entry = argv[i]!;
+    if (entry === flag && i + 1 < argv.length) {
+      return argv[i + 1];
+    }
+    if (entry.startsWith(`${flag}=`)) {
+      return entry.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+}
+
 async function main(): Promise<void> {
-  const args = new Set(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const args = new Set(argv);
   const httpMode = args.has('--http') || process.env.ARIADECK_HTTP === 'true';
   const allowRemote =
     args.has('--allow-remote') || process.env.ARIADECK_ALLOW_REMOTE === 'true';
   const noAuth = args.has('--no-auth') || process.env.ARIADECK_NO_AUTH === 'true';
+  const uiDirArg = getArgValue(argv, '--ui-dir') ?? process.env.ARIADECK_UI_DIR?.trim();
+  const portArg = getArgValue(argv, '--port') ?? process.env.ARIADECK_PORT;
 
   if (allowRemote && noAuth) {
     console.error(
@@ -42,7 +58,23 @@ async function main(): Promise<void> {
 
   const customDbPath = Boolean(process.env.ARIADECK_DB_PATH?.trim());
   const dbPath = resolveDbPath();
-  const port = Number(process.env.ARIADECK_PORT ?? '3456');
+  const port = Number(portArg ?? '3456');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error(`[ariadeck-mcp] Invalid port value: "${String(portArg)}".`);
+    process.exit(1);
+  }
+
+  let resolvedUiDir: string | undefined;
+  if (uiDirArg) {
+    const candidate = resolve(uiDirArg);
+    if (existsSync(join(candidate, 'index.html'))) {
+      resolvedUiDir = candidate;
+    } else {
+      console.error(
+        `[ariadeck-mcp] Warning: Desktop UI bundle not found at ${candidate} (missing index.html).`
+      );
+    }
+  }
 
   // Ensure DB parent directory exists (0700 when using default XDG data dir)
   if (dbPath !== ':memory:') {
@@ -130,6 +162,7 @@ async function main(): Promise<void> {
       authManager,
       allowedOrigins,
       externalChangeWatcher,
+      uiDir: resolvedUiDir,
     });
 
     // Expose stateless Streamable HTTP MCP transport protected by the same auth middleware
@@ -184,11 +217,18 @@ async function main(): Promise<void> {
         }
       }
 
+      if (resolvedUiDir) {
+        console.error(`[ariadeck-mcp] Serving Desktop UI from: ${resolvedUiDir}`);
+      }
+
+      const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
       if (authToken) {
-        const uiPort = process.env.ARIADECK_DESKTOP_PORT ?? '5173';
+        const uiPort = resolvedUiDir ? String(port) : (process.env.ARIADECK_DESKTOP_PORT ?? '5173');
         console.error(
-          `[ariadeck-mcp] Open Desktop UI with one-click sign-in:\n  http://127.0.0.1:${uiPort}/#token=${authToken}`
+          `[ariadeck-mcp] Open Desktop UI with one-click sign-in:\n  http://${displayHost}:${uiPort}/#token=${authToken}`
         );
+      } else if (resolvedUiDir) {
+        console.error(`[ariadeck-mcp] Open Desktop UI:\n  http://${displayHost}:${port}/`);
       }
     });
 

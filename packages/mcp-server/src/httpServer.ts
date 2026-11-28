@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import express, { type Express, type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import {
@@ -44,6 +46,8 @@ export interface HttpAppOptions {
   externalChangeSource?: ExternalChangeSource;
   externalChangePollIntervalMs?: number;
   externalChangeWatcher?: ExternalChangeWatcher;
+  /** Optional directory containing built @ariadeck/desktop static assets (index.html + assets/). */
+  uiDir?: string;
 }
 
 export const MCP_SERVER_NAME = 'ariadeck-mcp';
@@ -1012,6 +1016,27 @@ export function createHttpApp(
       res.json(result);
     })
   );
+
+  // Optional static Desktop UI hosting (single-process production/launcher mode)
+  if (options.uiDir) {
+    const resolvedUiDir = resolve(options.uiDir);
+    const indexPath = join(resolvedUiDir, 'index.html');
+    if (existsSync(indexPath)) {
+      app.use(express.static(resolvedUiDir, { index: 'index.html' }));
+      app.get('*', (req, res, next) => {
+        if (
+          req.path === '/api' ||
+          req.path.startsWith('/api/') ||
+          req.path === '/mcp' ||
+          req.path.startsWith('/mcp/')
+        ) {
+          next();
+          return;
+        }
+        res.sendFile(indexPath);
+      });
+    }
+  }
 
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const maybeErr = err as { type?: string; status?: number; message?: string };

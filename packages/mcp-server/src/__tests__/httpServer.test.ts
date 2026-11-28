@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   BoardGraphService,
   BoardSyncEngine,
@@ -297,5 +300,47 @@ describe('HTTP REST & SSE Bridge', () => {
     expect(pngRawRes.headers.get('content-type')).toBe('image/png');
     const pngBytes = new Uint8Array(await pngRawRes.arrayBuffer());
     expect(Array.from(pngBytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('serves built Desktop UI static assets when uiDir is configured without bypassing /api auth', async () => {
+    const uiDir = await mkdtemp(join(tmpdir(), 'ariadeck-ui-test-'));
+    let uiServer: Server | null = null;
+    try {
+      await writeFile(uiDir + '/index.html', '<!doctype html><title>Ariadeck UI</title>', 'utf-8');
+      await writeFile(uiDir + '/favicon.svg', '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf-8');
+
+      const app = createHttpApp(service, {
+        authToken: 'secret-token-123',
+        uiDir,
+      });
+      uiServer = await new Promise<Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const addr = uiServer.address() as AddressInfo;
+      const uiUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Root HTML & favicon are publicly served so browser can load AuthGate
+      const rootRes = await fetch(`${uiUrl}/`);
+      expect(rootRes.status).toBe(200);
+      expect(await rootRes.text()).toContain('Ariadeck UI');
+
+      const iconRes = await fetch(`${uiUrl}/favicon.svg`);
+      expect(iconRes.status).toBe(200);
+      expect(iconRes.headers.get('content-type')).toContain('image/svg+xml');
+
+      // SPA fallback serves index.html for client-side routes
+      const spaRes = await fetch(`${uiUrl}/boards/some-id`);
+      expect(spaRes.status).toBe(200);
+      expect(await spaRes.text()).toContain('Ariadeck UI');
+
+      // /api/* remains strictly protected by token auth and never falls back to index.html
+      const apiRes = await fetch(`${uiUrl}/api/boards`);
+      expect(apiRes.status).toBe(401);
+    } finally {
+      if (uiServer) {
+        await new Promise<void>((resolve) => uiServer!.close(() => resolve()));
+      }
+      await rm(uiDir, { recursive: true, force: true });
+    }
   });
 });
