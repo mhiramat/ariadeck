@@ -126,7 +126,10 @@ pnpm dev:desktop  # Desktop web UI on http://localhost:5173 (proxies /api -> :34
 In the Desktop UI:
 
 - **Double-click** empty canvas space (or use the bottom quick toolbar) to create a new card.
-- **Drag** cards freely to arrange them; positions persist automatically to SQLite.
+- **Drag** cards freely to arrange them (positions persist automatically to SQLite), or click a card's **Pin** icon (or **Pin Position** in the Inspector Panel) to lock it against dragging, alignment, and auto-layout.
+- **Undo / Redo** card moves, multi-card alignments, and auto-layout changes via `Ctrl/Cmd + Z` / `Ctrl/Cmd + Shift + Z` (or the bottom toolbar buttons).
+- **Configure Auto-Layout / Auto-Arrange**: Clicking **Auto-Layout** (Flow) or **Auto-Arrange** (Flat) opens a settings popover to review pinned cards, toggle **Grid Layout** (orthogonal rows & columns) and **Snap Drag to Grid**, and tune per-`relationType` link weights (`0.0`–`3.0`, where `0` ignores that link type) before applying.
+- **Multi-select & Align**: Hold `Shift` and click cards or drag a selection box (`Shift + drag`) to select multiple cards, then use the top alignment toolbar to line them up evenly in a **Row** or **Column**, align edges/centers, **Distribute** evenly between endpoints, or bulk **Pin / Unpin**.
 - **Double-click** a card title for inline renaming, or **single-click** a card to open the non-modal right Inspector Panel.
 - **Attach JPEG/PNG images** by dragging files onto empty canvas space (creates new `image_cover` cards), dragging directly onto an existing card, pasting with `Ctrl/Cmd + V`, or using the **Images** gallery in the Inspector Panel. Switch between `standard`, `image_cover`, and `image_only` display modes, reorder or edit captions, and **double-click** a card image (or click the hover zoom button) to open the full-resolution Lightbox.
 - **Drag** from a card's right handle to another card's left handle to add a dependency edge (or toggle **Loop** on Flow boards to create non-blocking `jump_back` return arcs; on **Flat** boards, pick `→` / `↔` / `—` edge directions and run **Auto-Arrange** force-directed layout).

@@ -48,6 +48,7 @@ This document specifies the versioned JSON exchange format (`ariadeck-board`, `s
 | `tags` | `string[]` | No | `[]` | Array of tag strings. |
 | `posX` | `number` | No | grid fallback | Finite horizontal canvas coordinate. |
 | `posY` | `number` | No | grid fallback | Finite vertical canvas coordinate. |
+| `isPinned` | `boolean` | No | `false` | Optional pin lock anchoring the card against dragging, alignment, and auto-layout (omitted on export when `false`). |
 | `timelineOrder` | `integer \| null` | No | `null` | Non-negative topological/manual step index, or `null`. |
 | `startAt` | `string \| null` | No | `null` | Optional ISO 8601 start timestamp or date string. |
 | `endAt` | `string \| null` | No | `null` | Optional ISO 8601 end timestamp or date string. |

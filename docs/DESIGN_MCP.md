@@ -66,16 +66,19 @@ Create a new card on an Ariadeck board.
   * `content` (string, optional): Markdown content
   * `cardType` (`'task' | 'idea' | 'plot_event' | 'note'`, optional, default: `'idea'`)
   * `tags` (string[], optional)
+  * `isPinned` (boolean, optional): Pin the card position against dragging and layout
 * **Output**: The newly created `Card` object.
 
 #### `update_card`
-Update the title, Markdown content, status, or tags of an existing card on an Ariadeck board.
+Update the title, Markdown content, status, tags, displayMode, or pin lock of an existing card on an Ariadeck board.
 * **Input Schema**:
   * `cardId` (string, required)
   * `title` (string, optional)
   * `content` (string, optional)
   * `status` (`'todo' | 'in_progress' | 'done' | 'archived'`, optional)
   * `tags` (string[], optional)
+  * `displayMode` (`'standard' | 'image_cover' | 'image_only'`, optional)
+  * `isPinned` (boolean, optional)
 
 #### `delete_card`
 Soft-delete a card on an Ariadeck board (`deletedAt` timestamp) and cascade soft-deletion to its incident edges.
