@@ -16,6 +16,8 @@
     "dev:desktop": "pnpm --filter @ariadeck/desktop dev",
     "dev:android": "pnpm --filter @ariadeck/android dev",
     "install:cli": "bash scripts/ariadeck --install",
+    "install:desktop": "bash scripts/install-desktop.sh",
+    "uninstall:desktop": "bash scripts/install-desktop.sh --uninstall",
     "install:skill:antigravity": "bash scripts/install-antigravity-skill.sh"
   }
 }

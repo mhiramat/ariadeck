@@ -1,0 +1,18 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Ariadeck
+GenericName=Spatial & Temporal Idea Graph
+Comment=Modeless DAG card canvas, timeline organizer, and MCP workspace
+Exec=ariadeck --daemon --open-app
+Icon=ariadeck
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=cards;graph;dag;timeline;notes;mindmap;tasks;plot;mcp;
+StartupNotify=true
+StartupWMClass=chrome-127.0.0.1__-Ariadeck
+Actions=Quit;
+
+[Desktop Action Quit]
+Name=Quit Ariadeck Daemon
+Exec=ariadeck --quit
