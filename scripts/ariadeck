@@ -18,10 +18,17 @@ DESKTOP_DIST_DIR="${REPO_ROOT}/apps/desktop/dist"
 PORT="${ARIADECK_PORT:-3456}"
 DEV_MODE=false
 MCP_STDIO=false
+DAEMON_MODE=false
+QUIT_MODE=false
+OPEN_APP=false
 NO_OPEN=false
 NO_AUTH=false
 ALLOW_REMOTE=false
 FORCE_BUILD=false
+BROWSER_CMD=""
+PID_FILE=""
+LOG_FILE=""
+WM_CLASS=""
 ACTION="run"
 BIN_DIR="${XDG_BIN_HOME:-${HOME}/.local/bin}"
 
@@ -30,7 +37,7 @@ usage() {
 Usage: ariadeck [command] [options]
 
 Launch Ariadeck (Desktop UI + HTTP/SSE API + Streamable HTTP MCP server) in a
-single local process, or manage the CLI symlink.
+single local process, run as a background desktop daemon, or manage the CLI.
 
 Commands:
   install              Symlink `ariadeck` into ~/.local/bin (or --bin-dir)
@@ -38,6 +45,13 @@ Commands:
   mcp                  Run the stdio MCP server (same as --mcp-stdio)
 
 Options:
+  -d, --daemon         Run Ariadeck as a background daemon detached from terminal
+  -q, --quit           Terminate a running Ariadeck daemon instance
+  --open-app           Open Desktop UI in a standalone Chromium --app window
+  --browser <cmd>      Explicit browser command or path for --open-app
+  --wm-class <cls>     Override Chromium --class for --open-app
+  --pid-file <path>    Override daemon PID file path
+  --log-file <path>    Override daemon log file path
   -p, --port <port>    HTTP / UI port (default: $ARIADECK_PORT or 3456)
   --db <path>          SQLite database path (sets ARIADECK_DB_PATH)
   --media-dir <dir>    Media CAS directory (sets ARIADECK_MEDIA_DIR)
@@ -66,6 +80,66 @@ while [[ $# -gt 0 ]]; do
       ;;
     mcp|--mcp-stdio)
       MCP_STDIO=true
+      shift
+      ;;
+    -d|--daemon)
+      DAEMON_MODE=true
+      shift
+      ;;
+    -q|--quit)
+      QUIT_MODE=true
+      shift
+      ;;
+    --open-app)
+      OPEN_APP=true
+      shift
+      ;;
+    --browser)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --browser requires a command or path." >&2
+        exit 1
+      fi
+      BROWSER_CMD="$2"
+      shift 2
+      ;;
+    --browser=*)
+      BROWSER_CMD="${1#*=}"
+      shift
+      ;;
+    --wm-class)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --wm-class requires a window class." >&2
+        exit 1
+      fi
+      WM_CLASS="$2"
+      shift 2
+      ;;
+    --wm-class=*)
+      WM_CLASS="${1#*=}"
+      shift
+      ;;
+    --pid-file)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --pid-file requires a file path." >&2
+        exit 1
+      fi
+      PID_FILE="$2"
+      shift 2
+      ;;
+    --pid-file=*)
+      PID_FILE="${1#*=}"
+      shift
+      ;;
+    --log-file)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --log-file requires a file path." >&2
+        exit 1
+      fi
+      LOG_FILE="$2"
+      shift 2
+      ;;
+    --log-file=*)
+      LOG_FILE="${1#*=}"
       shift
       ;;
     -p|--port)
@@ -179,12 +253,22 @@ if [[ "${ALLOW_REMOTE}" == true && "${NO_AUTH}" == true ]]; then
   exit 1
 fi
 
+if [[ "${DEV_MODE}" == true && "${DAEMON_MODE}" == true ]]; then
+  echo "Error: --daemon cannot be combined with --dev." >&2
+  exit 1
+fi
+
+if [[ "${MCP_STDIO}" == true && "${DAEMON_MODE}" == true ]]; then
+  echo "Error: --daemon cannot be combined with --mcp-stdio." >&2
+  exit 1
+fi
+
 ensure_built() {
   local needs_build="${FORCE_BUILD}"
   if [[ ! -f "${CORE_DIST}" || ! -f "${MCP_CLI_DIST}" ]]; then
     needs_build=true
   fi
-  if [[ "${MCP_STDIO}" == false && "${DEV_MODE}" == false && ! -f "${DESKTOP_DIST_DIR}/index.html" ]]; then
+  if [[ "${MCP_STDIO}" == false && "${QUIT_MODE}" == false && "${DEV_MODE}" == false && ! -f "${DESKTOP_DIST_DIR}/index.html" ]]; then
     needs_build=true
   fi
   if [[ "${needs_build}" == true ]]; then
@@ -192,6 +276,15 @@ ensure_built() {
     (cd "${REPO_ROOT}" && pnpm build) >&2
   fi
 }
+
+if [[ "${QUIT_MODE}" == true ]]; then
+  ensure_built
+  QUIT_ARGS=(--quit)
+  if [[ -n "${PID_FILE}" ]]; then
+    QUIT_ARGS+=(--pid-file "${PID_FILE}")
+  fi
+  exec node "${MCP_CLI_DIST}" "${QUIT_ARGS[@]}"
+fi
 
 if [[ "${MCP_STDIO}" == true ]]; then
   ensure_built
@@ -223,7 +316,7 @@ resolve_auth_token() {
   fi
 }
 
-wait_and_open_browser() {
+wait_and_open_dev_browser() {
   local server_pid="$1"
   local health_url="$2"
   local ui_base_url="$3"
@@ -262,7 +355,7 @@ if [[ "${DEV_MODE}" == true ]]; then
   trap 'kill -TERM "${SERVER_PID}" 2>/dev/null || true' INT TERM
   if [[ "${NO_OPEN}" == false ]]; then
     UI_PORT="${ARIADECK_DESKTOP_PORT:-5173}"
-    wait_and_open_browser "${SERVER_PID}" "http://127.0.0.1:${PORT}/api/health" "http://127.0.0.1:${UI_PORT}" &
+    wait_and_open_dev_browser "${SERVER_PID}" "http://127.0.0.1:${PORT}/api/health" "http://127.0.0.1:${UI_PORT}" &
   fi
   wait "${SERVER_PID}"
   exit $?
@@ -271,6 +364,26 @@ fi
 ensure_built
 
 SERVER_ARGS=(--http --port "${PORT}" --ui-dir "${DESKTOP_DIST_DIR}")
+if [[ "${DAEMON_MODE}" == true ]]; then
+  SERVER_ARGS+=(--daemon)
+fi
+if [[ "${OPEN_APP}" == true ]]; then
+  SERVER_ARGS+=(--open-app)
+elif [[ "${NO_OPEN}" == false && "${DAEMON_MODE}" == false ]]; then
+  SERVER_ARGS+=(--open)
+fi
+if [[ -n "${BROWSER_CMD}" ]]; then
+  SERVER_ARGS+=(--browser "${BROWSER_CMD}")
+fi
+if [[ -n "${WM_CLASS}" ]]; then
+  SERVER_ARGS+=(--wm-class "${WM_CLASS}")
+fi
+if [[ -n "${PID_FILE}" ]]; then
+  SERVER_ARGS+=(--pid-file "${PID_FILE}")
+fi
+if [[ -n "${LOG_FILE}" ]]; then
+  SERVER_ARGS+=(--log-file "${LOG_FILE}")
+fi
 if [[ "${NO_AUTH}" == true ]]; then
   SERVER_ARGS+=(--no-auth)
 fi
@@ -278,19 +391,4 @@ if [[ "${ALLOW_REMOTE}" == true ]]; then
   SERVER_ARGS+=(--allow-remote)
 fi
 
-node "${MCP_CLI_DIST}" "${SERVER_ARGS[@]}" &
-SERVER_PID=$!
-
-cleanup() {
-  if kill -0 "${SERVER_PID}" 2>/dev/null; then
-    kill -TERM "${SERVER_PID}" 2>/dev/null || true
-    wait "${SERVER_PID}" 2>/dev/null || true
-  fi
-}
-trap cleanup INT TERM
-
-if [[ "${NO_OPEN}" == false ]]; then
-  wait_and_open_browser "${SERVER_PID}" "http://127.0.0.1:${PORT}/api/health" "http://127.0.0.1:${PORT}" &
-fi
-
-wait "${SERVER_PID}"
+exec node "${MCP_CLI_DIST}" "${SERVER_ARGS[@]}"

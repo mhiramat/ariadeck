@@ -4,9 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   loadOrCreateAuthTokenFile,
+  resolveBrowserProfileDir,
   resolveDbPath,
+  resolveDefaultCacheDir,
   resolveDefaultConfigDir,
   resolveDefaultDataDir,
+  resolveLogFilePath,
+  resolvePidFilePath,
   resolveTokenFilePath,
   restrictSqliteFilePermissions,
 } from '../userPaths.js';
@@ -57,6 +61,32 @@ describe('XDG user paths and private token file management', () => {
         fakeHome
       )
     ).toBe(join(tempRoot, 'my-token'));
+
+    // Daemon PID, log, cache, and browser profile paths
+    expect(resolveDefaultCacheDir({}, fakeHome)).toBe(
+      join(fakeHome, '.cache', 'ariadeck')
+    );
+    expect(resolvePidFilePath({}, fakeHome)).toBe(
+      join(fakeHome, '.local', 'share', 'ariadeck', 'ariadeck.pid')
+    );
+    expect(
+      resolvePidFilePath({ XDG_RUNTIME_DIR: join(tempRoot, 'run') }, fakeHome)
+    ).toBe(join(tempRoot, 'run', 'ariadeck', 'ariadeck.pid'));
+    expect(
+      resolvePidFilePath(
+        { ARIADECK_PID_FILE: join(tempRoot, 'custom.pid') },
+        fakeHome
+      )
+    ).toBe(join(tempRoot, 'custom.pid'));
+    expect(resolveLogFilePath({}, fakeHome)).toBe(
+      join(fakeHome, '.cache', 'ariadeck', 'ariadeck.log')
+    );
+    expect(
+      resolveLogFilePath({ XDG_CACHE_HOME: join(tempRoot, 'xdg-cache') }, fakeHome)
+    ).toBe(join(tempRoot, 'xdg-cache', 'ariadeck', 'ariadeck.log'));
+    expect(resolveBrowserProfileDir({}, fakeHome)).toBe(
+      join(fakeHome, '.local', 'share', 'ariadeck', 'browser-profile')
+    );
   });
 
   it('creates a 0600 token file inside a 0700 directory and reuses it across restarts', () => {

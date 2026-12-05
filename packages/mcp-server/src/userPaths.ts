@@ -39,6 +39,60 @@ export function resolveDefaultConfigDir(
 }
 
 /**
+ * Resolves the XDG-compliant user cache directory for Ariadeck:
+ * `${XDG_CACHE_HOME:-~/.cache}/ariadeck`.
+ */
+export function resolveDefaultCacheDir(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir()
+): string {
+  const xdgCache = env.XDG_CACHE_HOME?.trim();
+  const base = xdgCache ? xdgCache : join(homeDir, '.cache');
+  return join(base, 'ariadeck');
+}
+
+/**
+ * Resolves the daemon PID file path, preferring XDG_RUNTIME_DIR when available
+ * and falling back to the XDG user data directory.
+ */
+export function resolvePidFilePath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir()
+): string {
+  const override = env.ARIADECK_PID_FILE?.trim();
+  if (override) return override;
+  const xdgRuntime = env.XDG_RUNTIME_DIR?.trim();
+  if (xdgRuntime) {
+    return join(xdgRuntime, 'ariadeck', 'ariadeck.pid');
+  }
+  return join(resolveDefaultDataDir(env, homeDir), 'ariadeck.pid');
+}
+
+/**
+ * Resolves the background daemon log file path, defaulting to the XDG cache directory.
+ */
+export function resolveLogFilePath(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir()
+): string {
+  const override = env.ARIADECK_LOG_FILE?.trim();
+  if (override) return override;
+  return join(resolveDefaultCacheDir(env, homeDir), 'ariadeck.log');
+}
+
+/**
+ * Resolves the isolated Chromium profile directory for standalone --open-app windows.
+ */
+export function resolveBrowserProfileDir(
+  env: NodeJS.ProcessEnv = process.env,
+  homeDir = homedir()
+): string {
+  const override = env.ARIADECK_BROWSER_PROFILE_DIR?.trim();
+  if (override) return override;
+  return join(resolveDefaultDataDir(env, homeDir), 'browser-profile');
+}
+
+/**
  * Resolves the SQLite database path, defaulting to the XDG user data directory.
  */
 export function resolveDbPath(
