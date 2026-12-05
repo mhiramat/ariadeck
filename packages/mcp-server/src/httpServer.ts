@@ -30,6 +30,9 @@ import {
   renderBoardGraphToPng,
 } from '@ariadeck/core/export-node';
 import {
+  BootstrapStore,
+  DEFAULT_BOOTSTRAP_TTL_MS,
+  isLoopbackHostHeader,
   parseCookies,
   SESSION_COOKIE_NAME,
   SessionAuthManager,
@@ -42,6 +45,8 @@ export interface HttpAppOptions {
   mediaService?: MediaService;
   authToken?: string | null;
   authManager?: SessionAuthManager;
+  bootstrapStore?: BootstrapStore;
+  allowRemote?: boolean;
   allowedOrigins?: string[];
   externalChangeSource?: ExternalChangeSource;
   externalChangePollIntervalMs?: number;
@@ -125,6 +130,8 @@ export function createHttpApp(
   });
   const auth =
     options.authManager ?? new SessionAuthManager(options.authToken ?? null);
+  const bootstrapStore = options.bootstrapStore ?? new BootstrapStore();
+  const allowRemote = options.allowRemote ?? false;
   const extraOrigins = options.allowedOrigins ?? [];
   const externalWatcher =
     options.externalChangeWatcher ??
@@ -195,6 +202,80 @@ export function createHttpApp(
     auth.revokeSession(cookies[SESSION_COOKIE_NAME]);
     auth.clearSessionCookie(res);
     res.json({ authRequired: auth.isAuthRequired(), authenticated: false });
+  });
+
+  // Bearer-only endpoint to mint a single-use bootstrap token for reopening a desktop app window
+  app.post('/api/auth/bootstrap', (req, res) => {
+    if (!allowRemote && !isLoopbackHostHeader(req.header('host'))) {
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN_HOST',
+          message: 'Host header is not allowed in local-only mode.',
+        },
+      });
+      return;
+    }
+    if (!auth.isAuthRequired()) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(400).json({
+        error: {
+          code: 'AUTH_DISABLED',
+          message: 'Bootstrap tokens are not required when authentication is disabled.',
+        },
+      });
+      return;
+    }
+    if (!auth.isBearerAuthenticated(req)) {
+      res.status(401).json({
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Bearer token authentication required.',
+        },
+      });
+      return;
+    }
+    const nonce = bootstrapStore.issue(DEFAULT_BOOTSTRAP_TTL_MS);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      bootstrap_token: nonce,
+      ttl_seconds: Math.floor(DEFAULT_BOOTSTRAP_TTL_MS / 1000),
+    });
+  });
+
+  // Single-use browser bootstrap authentication entry point (GET /?bootstrap=<nonce>)
+  app.get('/', (req, res, next) => {
+    const rawBootstrap = req.query.bootstrap;
+    if (rawBootstrap === undefined) {
+      next();
+      return;
+    }
+    if (!allowRemote && !isLoopbackHostHeader(req.header('host'))) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({
+        error: {
+          code: 'FORBIDDEN_HOST',
+          message: 'Host header is not allowed in local-only mode.',
+        },
+      });
+      return;
+    }
+    const token = typeof rawBootstrap === 'string' ? rawBootstrap.trim() : '';
+    if (!token || !bootstrapStore.consume(token)) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(401).json({
+        error: {
+          code: 'INVALID_BOOTSTRAP_TOKEN',
+          message: 'Invalid, expired, or already used bootstrap token.',
+        },
+      });
+      return;
+    }
+    if (auth.isAuthRequired()) {
+      const sessionId = auth.createSession();
+      auth.setSessionCookie(req, res, sessionId);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.redirect(302, '/');
   });
 
   // Protect all subsequent /api/* routes when authentication is enabled
@@ -1022,7 +1103,16 @@ export function createHttpApp(
     const resolvedUiDir = resolve(options.uiDir);
     const indexPath = join(resolvedUiDir, 'index.html');
     if (existsSync(indexPath)) {
-      app.use(express.static(resolvedUiDir, { index: 'index.html' }));
+      app.use(
+        express.static(resolvedUiDir, {
+          index: 'index.html',
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.webmanifest')) {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            }
+          },
+        })
+      );
       app.get('*', (req, res, next) => {
         if (
           req.path === '/api' ||
