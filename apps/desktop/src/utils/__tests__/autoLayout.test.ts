@@ -3,9 +3,16 @@ import type { Card, Edge, RelationType } from '@ariadeck/core';
 import {
   computeAutoGraphLayout,
   computeForceDirectedLayout,
+  computeGridMetrics,
   doesEdgeOccludeCard,
   type CardDimensions,
 } from '../autoLayout.ts';
+import {
+  loadBoardLayoutSettings,
+  normalizeEdgeWeights,
+  resetBoardLayoutSettings,
+  saveBoardLayoutSettings,
+} from '../layoutSettings.ts';
 
 const NOW = '2026-06-01T00:00:00.000Z';
 
@@ -260,5 +267,160 @@ describe('computeAutoGraphLayout', () => {
     const ys = flatPos.map((p) => p.posY);
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(1400);
     expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(900);
+  });
+
+  it('keeps pinned cards anchored in both Flow and Flat layouts while placing neighbors without overlap', () => {
+    // Flow board with middle card pinned at (520, 340)
+    const a = makeCard('a', 'Prereq', 1);
+    const b = { ...makeCard('b', 'Pinned Mid', 2), posX: 520, posY: 340, isPinned: true };
+    const c = makeCard('c', 'Dependent', 3);
+    const d = makeCard('d', 'Sibling', 4);
+    const flowEdges = [
+      makeEdge('e1', 'a', 'b', 'blocks'),
+      makeEdge('e2', 'b', 'c', 'blocks'),
+      makeEdge('e3', 'a', 'd', 'blocks'),
+    ];
+
+    const flowPositions = computeAutoGraphLayout([a, b, c, d], flowEdges);
+    const flowMap = new Map(flowPositions.map((p) => [p.cardId, p]));
+    expect(flowMap.get('b')).toEqual({ cardId: 'b', posX: 520, posY: 340 });
+    expect(flowMap.get('a')!.posX).toBeLessThan(520);
+    expect(flowMap.get('c')!.posX).toBeGreaterThan(520);
+
+    for (let i = 0; i < flowPositions.length; i++) {
+      for (let j = i + 1; j < flowPositions.length; j++) {
+        const p1 = flowPositions[i]!;
+        const p2 = flowPositions[j]!;
+        const overlapX = p1.posX < p2.posX + 256 && p2.posX < p1.posX + 256;
+        const overlapY = p1.posY < p2.posY + 128 && p2.posY < p1.posY + 128;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
+
+    // Flat board with two pinned anchors
+    const f1 = { ...makeCard('f1', 'Anchor 1', 1), posX: 200, posY: 180, isPinned: true };
+    const f2 = { ...makeCard('f2', 'Anchor 2', 2), posX: 700, posY: 420, isPinned: true };
+    const f3 = makeCard('f3', 'Free 1', 3);
+    const f4 = makeCard('f4', 'Free 2', 4);
+    const flatEdges = [
+      makeEdge('fe1', 'f1', 'f3', 'relates_to'),
+      makeEdge('fe2', 'f2', 'f4', 'relates_to'),
+      makeEdge('fe3', 'f3', 'f4', 'custom'),
+    ];
+    const flatPositions = computeForceDirectedLayout([f1, f2, f3, f4], flatEdges);
+    const flatMap = new Map(flatPositions.map((p) => [p.cardId, p]));
+    expect(flatMap.get('f1')).toEqual({ cardId: 'f1', posX: 200, posY: 180 });
+    expect(flatMap.get('f2')).toEqual({ cardId: 'f2', posX: 700, posY: 420 });
+
+    for (let i = 0; i < flatPositions.length; i++) {
+      for (let j = i + 1; j < flatPositions.length; j++) {
+        const p1 = flatPositions[i]!;
+        const p2 = flatPositions[j]!;
+        const overlapX = p1.posX < p2.posX + 256 && p2.posX < p1.posX + 256;
+        const overlapY = p1.posY < p2.posY + 128 && p2.posY < p1.posY + 128;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
+  });
+
+  it('respects per-relationType edge weights including zero-weight exclusion', () => {
+    // Flat board: hub connected to 'strong' via causes (weight 3.0) and 'weak' via relates_to (weight 0.2)
+    const hub = { ...makeCard('hub', 'Hub', 1), posX: 400, posY: 400, isPinned: true };
+    const strong = makeCard('strong', 'Strong Neighbor', 2);
+    const weak = makeCard('weak', 'Weak Neighbor', 3);
+    const distractor = makeCard('distractor', 'Other', 4);
+    const edges = [
+      makeEdge('e1', 'hub', 'strong', 'causes'),
+      makeEdge('e2', 'hub', 'weak', 'relates_to'),
+      makeEdge('e3', 'weak', 'distractor', 'causes'),
+    ];
+
+    const pos = computeForceDirectedLayout([hub, strong, weak, distractor], edges, undefined, {
+      edgeWeights: { causes: 3.0, relates_to: 0.2 },
+    });
+    const byId = new Map(pos.map((p) => [p.cardId, p]));
+    const distStrong = Math.hypot(
+      byId.get('strong')!.posX - byId.get('hub')!.posX,
+      byId.get('strong')!.posY - byId.get('hub')!.posY
+    );
+    const distWeak = Math.hypot(
+      byId.get('weak')!.posX - byId.get('hub')!.posX,
+      byId.get('weak')!.posY - byId.get('hub')!.posY
+    );
+    expect(distStrong).toBeLessThan(distWeak);
+
+    // Flow board: setting blocks weight to 0 ignores blocks edges in topological layering
+    const x1 = makeCard('x1', 'First', 1);
+    const x2 = makeCard('x2', 'Second', 2);
+    const flowZero = computeAutoGraphLayout(
+      [x1, x2],
+      [makeEdge('ez', 'x1', 'x2', 'blocks')],
+      undefined,
+      { edgeWeights: { blocks: 0 } }
+    );
+    const zeroMap = new Map(flowZero.map((p) => [p.cardId, p]));
+    expect(zeroMap.get('x1')!.posX).toBe(zeroMap.get('x2')!.posX);
+  });
+
+  it('snaps cards onto orthogonal grid rows and columns when gridMode is enabled', () => {
+    const cards = Array.from({ length: 8 }, (_, i) => makeCard(`g${i + 1}`, `Card ${i + 1}`, i));
+    const flowEdges = [
+      makeEdge('ge1', 'g1', 'g2', 'blocks'),
+      makeEdge('ge2', 'g1', 'g3', 'blocks'),
+      makeEdge('ge3', 'g2', 'g4', 'blocks'),
+      makeEdge('ge4', 'g3', 'g5', 'blocks'),
+      makeEdge('ge5', 'g4', 'g6', 'blocks'),
+      makeEdge('ge6', 'g5', 'g7', 'blocks'),
+      makeEdge('ge7', 'g6', 'g8', 'blocks'),
+    ];
+
+    const metrics = computeGridMetrics(cards);
+    const flowGrid = computeAutoGraphLayout(cards, flowEdges, undefined, { gridMode: true });
+    const minFlowY = Math.min(...flowGrid.map((p) => p.posY));
+    for (const p of flowGrid) {
+      expect((p.posY - minFlowY) % metrics.rowPitch).toBe(0);
+    }
+
+    const flatGrid = computeForceDirectedLayout(cards, flowEdges, undefined, { gridMode: true });
+    const minFlatX = Math.min(...flatGrid.map((p) => p.posX));
+    const minFlatY = Math.min(...flatGrid.map((p) => p.posY));
+    for (const p of flatGrid) {
+      expect((p.posX - minFlatX) % metrics.colPitch).toBe(0);
+      expect((p.posY - minFlatY) % metrics.rowPitch).toBe(0);
+    }
+
+    // Zero overlaps in grid mode
+    for (let i = 0; i < flatGrid.length; i++) {
+      for (let j = i + 1; j < flatGrid.length; j++) {
+        const a = flatGrid[i]!;
+        const b = flatGrid[j]!;
+        const overlapX = a.posX < b.posX + 256 && b.posX < a.posX + 256;
+        const overlapY = a.posY < b.posY + 128 && b.posY < a.posY + 128;
+        expect(overlapX && overlapY).toBe(false);
+      }
+    }
+  });
+
+  it('persists and normalizes per-board layout settings in localStorage', () => {
+    const normalized = normalizeEdgeWeights({ blocks: 99, relates_to: -5, custom: 2.34 });
+    expect(normalized.blocks).toBe(3);
+    expect(normalized.relates_to).toBe(0);
+    expect(normalized.custom).toBe(2.3);
+
+    saveBoardLayoutSettings('board-settings-test', {
+      edgeWeights: normalized,
+      gridMode: true,
+      snapDragToGrid: true,
+    });
+    const loaded = loadBoardLayoutSettings('board-settings-test');
+    expect(loaded.gridMode).toBe(true);
+    expect(loaded.snapDragToGrid).toBe(true);
+    expect(loaded.edgeWeights.blocks).toBe(3);
+    expect(loaded.edgeWeights.relates_to).toBe(0);
+
+    const reset = resetBoardLayoutSettings('board-settings-test');
+    expect(reset.gridMode).toBe(false);
+    expect(reset.snapDragToGrid).toBe(false);
+    expect(loadBoardLayoutSettings('board-settings-test').gridMode).toBe(false);
   });
 });

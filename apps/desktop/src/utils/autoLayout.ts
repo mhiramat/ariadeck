@@ -21,6 +21,30 @@ export interface CardDimensions {
   height: number;
 }
 
+export type EdgeRelationWeights = Record<RelationType, number>;
+
+export const DEFAULT_EDGE_WEIGHTS: EdgeRelationWeights = {
+  blocks: 1.5,
+  causes: 1.5,
+  relates_to: 1.0,
+  jump_back: 0.5,
+  custom: 1.0,
+};
+
+export interface AutoLayoutOptions {
+  edgeWeights?: Partial<EdgeRelationWeights>;
+  gridMode?: boolean;
+  gridColumnGap?: number;
+  gridRowGap?: number;
+}
+
+export interface GridMetrics {
+  colPitch: number;
+  rowPitch: number;
+  maxCardWidth: number;
+  maxCardHeight: number;
+}
+
 export interface EdgeOcclusionOptions {
   relationType?: RelationType;
   sourceSize?: CardDimensions;
@@ -33,6 +57,8 @@ const DEFAULT_CARD_WIDTH = 256;
 const DEFAULT_CARD_HEIGHT = 128;
 const COLUMN_GAP = 96;
 const MIN_VERTICAL_GAP = 48;
+const GRID_COLUMN_GAP = 64;
+const GRID_ROW_GAP = 56;
 const DUMMY_LANE_GAP = 88;
 const START_X = 80;
 const BASELINE_Y = 80;
@@ -40,6 +66,62 @@ const OCCLUSION_PADDING = 14;
 const CLEARANCE_PADDING = 22;
 const BEZIER_CURVATURE = 0.25;
 const BEZIER_SAMPLES = 24;
+
+function resolveEdgeWeight(
+  relationType: RelationType,
+  weights?: Partial<EdgeRelationWeights>
+): number {
+  const candidate = weights?.[relationType];
+  if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+    return Math.max(0, Math.min(3, candidate));
+  }
+  return DEFAULT_EDGE_WEIGHTS[relationType] ?? 1.0;
+}
+
+function rectsOverlap(
+  ax: number,
+  ay: number,
+  aw: number,
+  ah: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number,
+  pad = 0
+): boolean {
+  return (
+    ax - pad < bx + bw &&
+    ax + aw + pad > bx &&
+    ay - pad < by + bh &&
+    ay + ah + pad > by
+  );
+}
+
+/**
+ * Computes consistent orthogonal grid cell pitches from the active cards' dimensions.
+ */
+export function computeGridMetrics(
+  cards: Card[],
+  nodeDimensions?: ReadonlyMap<string, CardDimensions>,
+  options?: { gridColumnGap?: number; gridRowGap?: number }
+): GridMetrics {
+  let maxCardWidth = DEFAULT_CARD_WIDTH;
+  let maxCardHeight = DEFAULT_CARD_HEIGHT;
+  for (const card of cards) {
+    if (card.deletedAt !== null) continue;
+    const dims = estimateCardDimensions(card, nodeDimensions);
+    if (dims.width > maxCardWidth) maxCardWidth = dims.width;
+    if (dims.height > maxCardHeight) maxCardHeight = dims.height;
+  }
+  const colGap = options?.gridColumnGap ?? GRID_COLUMN_GAP;
+  const rowGap = options?.gridRowGap ?? GRID_ROW_GAP;
+  return {
+    colPitch: Math.round(maxCardWidth + colGap),
+    rowPitch: Math.round(maxCardHeight + rowGap),
+    maxCardWidth,
+    maxCardHeight,
+  };
+}
 
 interface LayoutNode {
   id: string;
@@ -54,6 +136,7 @@ interface LayoutNode {
 interface DirectedLink {
   source: string;
   target: string;
+  weight: number;
 }
 
 interface CubicBezier {
@@ -342,32 +425,57 @@ export function doesEdgeOccludeCard(
  * Computes a Sugiyama-style left-to-right layered DAG layout and then optimizes
  * vertical card positions so rendered cubic Bezier edges (both strong ordering
  * edges and vertical relates_to edges) avoid passing behind cards.
+ *
+ * Supports per-relationType edge weighting, pinned card anchoring, and optional
+ * orthogonal grid alignment.
  */
 export function computeAutoGraphLayout(
   cards: Card[],
   edges: Edge[],
-  nodeDimensions?: ReadonlyMap<string, CardDimensions>
+  nodeDimensions?: ReadonlyMap<string, CardDimensions>,
+  options: AutoLayoutOptions = {}
 ): CardLayoutPosition[] {
   const activeCards = cards.filter((c) => c.deletedAt === null);
   if (activeCards.length === 0) return [];
 
+  const pinnedIds = new Set<string>(
+    activeCards.filter((c) => Boolean(c.isPinned)).map((c) => c.id)
+  );
+  if (pinnedIds.size === activeCards.length) {
+    return activeCards.map((c) => ({
+      cardId: c.id,
+      posX: Math.round(c.posX),
+      posY: Math.round(c.posY),
+    }));
+  }
+
   const cardById = new Map(activeCards.map((c) => [c.id, c]));
   const dimsById = new Map<string, CardDimensions>();
   let maxCardWidth = DEFAULT_CARD_WIDTH;
+  let maxCardHeight = DEFAULT_CARD_HEIGHT;
   for (const card of activeCards) {
     const dims = estimateCardDimensions(card, nodeDimensions);
     dimsById.set(card.id, dims);
     if (dims.width > maxCardWidth) maxCardWidth = dims.width;
+    if (dims.height > maxCardHeight) maxCardHeight = dims.height;
   }
 
-  const allActiveEdges = edges.filter(
-    (e) =>
-      e.deletedAt === null &&
-      !e.isConflicted &&
-      cardById.has(e.sourceCardId) &&
-      cardById.has(e.targetCardId) &&
-      e.sourceCardId !== e.targetCardId
-  );
+  const edgeWeightMap = new Map<string, number>();
+  const allActiveEdges = edges.filter((e) => {
+    if (
+      e.deletedAt !== null ||
+      e.isConflicted ||
+      !cardById.has(e.sourceCardId) ||
+      !cardById.has(e.targetCardId) ||
+      e.sourceCardId === e.targetCardId
+    ) {
+      return false;
+    }
+    const w = resolveEdgeWeight(e.relationType, options.edgeWeights);
+    if (w <= 0) return false;
+    edgeWeightMap.set(e.id, w);
+    return true;
+  });
 
   // Dynamically scale board spacing and occlusion search budget as card/edge counts grow
   const cardCount = activeCards.length;
@@ -375,12 +483,17 @@ export function computeAutoGraphLayout(
     cardCount <= 12 ? 1 : 1 + Math.min(1.2, Math.sqrt(cardCount - 12) * 0.16);
   const edgeDensity = allActiveEdges.length / Math.max(1, cardCount);
   const densityScale = 1 + Math.min(0.6, Math.max(0, edgeDensity - 1.2) * 0.25);
-  const effectiveColumnGap = Math.round(COLUMN_GAP * sizeScale * densityScale);
-  const effectiveMinVerticalGap = Math.round(MIN_VERTICAL_GAP * sizeScale);
+  const effectiveColumnGap = options.gridMode
+    ? (options.gridColumnGap ?? GRID_COLUMN_GAP)
+    : Math.round(COLUMN_GAP * sizeScale * densityScale);
+  const effectiveMinVerticalGap = options.gridMode
+    ? (options.gridRowGap ?? GRID_ROW_GAP)
+    : Math.round(MIN_VERTICAL_GAP * sizeScale);
   const effectiveDummyLaneGap = Math.round(DUMMY_LANE_GAP * sizeScale);
   const columnSpacing = maxCardWidth + effectiveColumnGap;
+  const rowPitch = maxCardHeight + effectiveMinVerticalGap;
 
-  const stepMap = computeTopologicalSteps(activeCards, edges);
+  const stepMap = computeTopologicalSteps(activeCards, allActiveEdges);
 
   // Only strong ordering edges (blocks / causes) govern horizontal left-to-right columns
   // and Sugiyama dummy corridor lanes. Weak relates_to edges attach via top/bottom handles
@@ -417,6 +530,7 @@ export function computeAutoGraphLayout(
   let dummySeq = 0;
 
   for (const edge of strongEdges) {
+    const weight = edgeWeightMap.get(edge.id) ?? 1.0;
     const sStep = stepMap.get(edge.sourceCardId) ?? 0;
     const tStep = stepMap.get(edge.targetCardId) ?? 0;
 
@@ -426,7 +540,7 @@ export function computeAutoGraphLayout(
     const rightStep = Math.max(sStep, tStep);
 
     if (rightStep - leftStep <= 1) {
-      expandedLinks.push({ source: leftId, target: rightId });
+      expandedLinks.push({ source: leftId, target: rightId, weight });
       continue;
     }
 
@@ -442,23 +556,23 @@ export function computeAutoGraphLayout(
         height: 24,
         y: BASELINE_Y,
       });
-      expandedLinks.push({ source: prevId, target: dummyId });
+      expandedLinks.push({ source: prevId, target: dummyId, weight });
       prevId = dummyId;
     }
-    expandedLinks.push({ source: prevId, target: rightId });
+    expandedLinks.push({ source: prevId, target: rightId, weight });
   }
 
-  // Build adjacency for barycenter sweeps
-  const preds = new Map<string, string[]>();
-  const succs = new Map<string, string[]>();
+  // Build weighted adjacency for barycenter sweeps
+  const preds = new Map<string, Array<{ id: string; weight: number }>>();
+  const succs = new Map<string, Array<{ id: string; weight: number }>>();
   for (const link of expandedLinks) {
     const p = preds.get(link.target);
-    if (p) p.push(link.source);
-    else preds.set(link.target, [link.source]);
+    if (p) p.push({ id: link.source, weight: link.weight });
+    else preds.set(link.target, [{ id: link.source, weight: link.weight }]);
 
     const s = succs.get(link.source);
-    if (s) s.push(link.target);
-    else succs.set(link.source, [link.target]);
+    if (s) s.push({ id: link.target, weight: link.weight });
+    else succs.set(link.source, [{ id: link.target, weight: link.weight }]);
   }
 
   const sortedSteps = Array.from(layers.keys()).sort((a, b) => a - b);
@@ -475,20 +589,23 @@ export function computeAutoGraphLayout(
     });
   }
 
-  // 2. Barycenter crossing-minimization sweeps (forward and backward)
-  const barycenter = (nodeId: string, neighbors: Map<string, string[]>): number | null => {
+  // 2. Weighted barycenter crossing-minimization sweeps (forward and backward)
+  const barycenter = (
+    nodeId: string,
+    neighbors: Map<string, Array<{ id: string; weight: number }>>
+  ): number | null => {
     const list = neighbors.get(nodeId);
     if (!list || list.length === 0) return null;
-    let sum = 0;
-    let count = 0;
-    for (const nId of list) {
-      const n = layoutNodes.get(nId);
+    let weightedSum = 0;
+    let totalWeight = 0;
+    for (const entry of list) {
+      const n = layoutNodes.get(entry.id);
       if (n) {
-        sum += n.order;
-        count += 1;
+        weightedSum += n.order * entry.weight;
+        totalWeight += entry.weight;
       }
     }
-    return count > 0 ? sum / count : null;
+    return totalWeight > 0 ? weightedSum / totalWeight : null;
   };
 
   for (let pass = 0; pass < 4; pass++) {
@@ -521,6 +638,23 @@ export function computeAutoGraphLayout(
     }
   }
 
+  // Anchor column X origin and baseline Y to pinned cards when present
+  let baseStartX = START_X;
+  let baseCenterY = BASELINE_Y;
+  if (pinnedIds.size > 0) {
+    let sumStartX = 0;
+    let sumCenterY = 0;
+    for (const id of pinnedIds) {
+      const card = cardById.get(id)!;
+      const step = stepMap.get(id) ?? 0;
+      const dims = dimsById.get(id)!;
+      sumStartX += card.posX - step * columnSpacing;
+      sumCenterY += card.posY + dims.height / 2;
+    }
+    baseStartX = Math.round(sumStartX / pinnedIds.size);
+    baseCenterY = Math.round(sumCenterY / pinnedIds.size);
+  }
+
   // 3. Assign initial Y coordinates per layer using actual card heights
   for (const step of sortedSteps) {
     const bucket = layers.get(step)!;
@@ -540,31 +674,158 @@ export function computeAutoGraphLayout(
     const lastNode = bucket[bucket.length - 1]!;
     const totalHeight = offsets[offsets.length - 1]! + lastNode.height;
     for (let i = 0; i < bucket.length; i++) {
-      bucket[i]!.y = Math.round(BASELINE_Y + offsets[i]! - totalHeight / 2);
+      bucket[i]!.y = Math.round(baseCenterY + offsets[i]! - totalHeight / 2);
     }
   }
 
-  // Extract real card positions and column index
+  // Extract real card positions and column index (keeping pinned cards strictly fixed)
   const posById = new Map<string, CardLayoutPosition>();
   const columnCardsByStep = new Map<number, CardLayoutPosition[]>();
+  const pinnedBoxes: Array<{ id: string; x: number; y: number; w: number; h: number }> = [];
+
   for (const card of activeCards) {
     const node = layoutNodes.get(card.id)!;
-    const pos: CardLayoutPosition = {
-      cardId: card.id,
-      posX: Math.round(START_X + node.step * columnSpacing),
-      posY: node.y,
-    };
+    const isPinned = pinnedIds.has(card.id);
+    const pos: CardLayoutPosition = isPinned
+      ? {
+          cardId: card.id,
+          posX: Math.round(card.posX),
+          posY: Math.round(card.posY),
+        }
+      : {
+          cardId: card.id,
+          posX: Math.round(baseStartX + node.step * columnSpacing),
+          posY: node.y,
+        };
     posById.set(card.id, pos);
+    if (isPinned) {
+      const dims = dimsById.get(card.id)!;
+      pinnedBoxes.push({ id: card.id, x: pos.posX, y: pos.posY, w: dims.width, h: dims.height });
+    }
     const col = columnCardsByStep.get(node.step);
     if (col) col.push(pos);
     else columnCardsByStep.set(node.step, [pos]);
   }
 
+  const pushCardClearOfPinned = (pos: CardLayoutPosition) => {
+    if (pinnedIds.has(pos.cardId) || pinnedBoxes.length === 0) return;
+    const dims = dimsById.get(pos.cardId)!;
+    for (let pass = 0; pass < 8; pass++) {
+      let moved = false;
+      for (const box of pinnedBoxes) {
+        if (
+          rectsOverlap(
+            pos.posX,
+            pos.posY,
+            dims.width,
+            dims.height,
+            box.x,
+            box.y,
+            box.w,
+            box.h,
+            effectiveMinVerticalGap / 2
+          )
+        ) {
+          const aboveY = Math.round(box.y - dims.height - effectiveMinVerticalGap);
+          const belowY = Math.round(box.y + box.h + effectiveMinVerticalGap);
+          pos.posY = Math.abs(aboveY - pos.posY) < Math.abs(belowY - pos.posY) ? aboveY : belowY;
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+  };
+
+  /**
+   * Resolves vertical overlaps within a column without ever moving pinned cards.
+   */
+  const resolveColumnOverlapsRespectingPins = (col: CardLayoutPosition[], anchorId?: string) => {
+    if (col.length <= 1) {
+      if (col.length === 1) pushCardClearOfPinned(col[0]!);
+      return;
+    }
+    for (const p of col) {
+      if (!pinnedIds.has(p.cardId)) pushCardClearOfPinned(p);
+    }
+
+    const sorted = [...col].sort((a, b) => {
+      if (a.posY !== b.posY) return a.posY - b.posY;
+      if (a.cardId === anchorId) return -1;
+      if (b.cardId === anchorId) return 1;
+      return a.cardId.localeCompare(b.cardId);
+    });
+
+    if (pinnedIds.size === 0) {
+      const anchorIdx = anchorId ? sorted.findIndex((p) => p.cardId === anchorId) : 0;
+      const pivot = anchorIdx >= 0 ? anchorIdx : 0;
+      for (let i = pivot - 1; i >= 0; i--) {
+        const curr = sorted[i]!;
+        const below = sorted[i + 1]!;
+        const currHeight = dimsById.get(curr.cardId)!.height;
+        const maxAllowedY = below.posY - currHeight - effectiveMinVerticalGap;
+        if (curr.posY > maxAllowedY) curr.posY = Math.round(maxAllowedY);
+      }
+      for (let i = pivot + 1; i < sorted.length; i++) {
+        const prev = sorted[i - 1]!;
+        const curr = sorted[i]!;
+        const prevHeight = dimsById.get(prev.cardId)!.height;
+        const minAllowedY = prev.posY + prevHeight + effectiveMinVerticalGap;
+        if (curr.posY < minAllowedY) curr.posY = Math.round(minAllowedY);
+      }
+      return;
+    }
+
+    // With pinned cards present, place unpinned cards cleanly around fixed obstacles
+    const placed: Array<{ x: number; y: number; w: number; h: number }> = [...pinnedBoxes];
+    const unpinned = sorted.filter((p) => !pinnedIds.has(p.cardId));
+    for (const p of unpinned) {
+      const dims = dimsById.get(p.cardId)!;
+      let candidateY = p.posY;
+      const collides = (y: number) =>
+        placed.some((b) =>
+          rectsOverlap(
+            p.posX,
+            y,
+            dims.width,
+            dims.height,
+            b.x,
+            b.y,
+            b.w,
+            b.h,
+            Math.max(12, Math.floor(effectiveMinVerticalGap / 2))
+          )
+        );
+      if (collides(candidateY)) {
+        const stepDelta = Math.max(24, Math.round(effectiveMinVerticalGap / 2));
+        for (let k = 1; k <= 80; k++) {
+          const downY = candidateY + k * stepDelta;
+          if (!collides(downY)) {
+            candidateY = downY;
+            break;
+          }
+          const upY = candidateY - k * stepDelta;
+          if (!collides(upY)) {
+            candidateY = upY;
+            break;
+          }
+        }
+      }
+      p.posY = Math.round(candidateY);
+      placed.push({ x: p.posX, y: p.posY, w: dims.width, h: dims.height });
+    }
+  };
+
+  if (pinnedIds.size > 0) {
+    for (const col of columnCardsByStep.values()) {
+      resolveColumnOverlapsRespectingPins(col);
+    }
+  }
+
   // 4. Bezier occlusion-avoidance pass via vertical card shifting
-  // Evaluates every active edge (both strong horizontal and vertical relates_to)
-  // against every other card using the exact rendered cubic Bezier curve.
+  // Evaluates every weighted active edge against every other card using the exact cubic Bezier curve.
   interface OcclusionEvent {
     edge: Edge;
+    weight: number;
     obstacleId: string;
     curveMinY: number;
     curveMaxY: number;
@@ -572,19 +833,22 @@ export function computeAutoGraphLayout(
   }
 
   interface LayoutScore {
+    weightedOcclusions: number;
     totalOcclusions: number;
     strongOcclusions: number;
-    penetrationPx: number;
+    weightedPenetrationPx: number;
     compactnessCost: number;
   }
 
   const evaluateLayout = (collectEvents = false): { score: LayoutScore; events: OcclusionEvent[] } => {
+    let weightedOcclusions = 0;
     let totalOcclusions = 0;
     let strongOcclusions = 0;
-    let penetrationPx = 0;
+    let weightedPenetrationPx = 0;
     const events: OcclusionEvent[] = [];
 
     for (const edge of allActiveEdges) {
+      const weight = edgeWeightMap.get(edge.id) ?? 1.0;
       const srcPos = posById.get(edge.sourceCardId)!;
       const tgtPos = posById.get(edge.targetCardId)!;
       const bezier = buildEdgeBezier(
@@ -606,13 +870,15 @@ export function computeAutoGraphLayout(
         );
         if (hit.occluded) {
           totalOcclusions += 1;
+          weightedOcclusions += weight;
           if (edge.relationType !== 'relates_to') {
             strongOcclusions += 1;
           }
-          penetrationPx += hit.penetrationPx;
+          weightedPenetrationPx += hit.penetrationPx * weight;
           if (collectEvents) {
             events.push({
               edge,
+              weight,
               obstacleId: card.id,
               curveMinY: hit.curveMinY,
               curveMaxY: hit.curveMaxY,
@@ -623,7 +889,7 @@ export function computeAutoGraphLayout(
       }
     }
 
-    // Light compactness tie-breaker: prefer smaller vertical spread and shorter vertical jumps
+    // Weighted compactness tie-breaker: prefer smaller vertical spread and shorter weighted jumps
     let minY = Number.POSITIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
     for (const card of activeCards) {
@@ -632,20 +898,24 @@ export function computeAutoGraphLayout(
       if (p.posY < minY) minY = p.posY;
       if (p.posY + h > maxY) maxY = p.posY + h;
     }
-    let edgeVerticalSpan = 0;
+    let weightedVerticalSpan = 0;
+    let totalWeight = 0;
     for (const edge of allActiveEdges) {
+      const weight = edgeWeightMap.get(edge.id) ?? 1.0;
       const srcPos = posById.get(edge.sourceCardId)!;
       const tgtPos = posById.get(edge.targetCardId)!;
-      edgeVerticalSpan += Math.abs(srcPos.posY - tgtPos.posY);
+      weightedVerticalSpan += Math.abs(srcPos.posY - tgtPos.posY) * weight;
+      totalWeight += weight;
     }
     const compactnessCost =
-      (maxY - minY) + edgeVerticalSpan / Math.max(1, allActiveEdges.length);
+      (maxY - minY) + weightedVerticalSpan / Math.max(1, totalWeight);
 
     return {
       score: {
+        weightedOcclusions,
         totalOcclusions,
         strongOcclusions,
-        penetrationPx,
+        weightedPenetrationPx,
         compactnessCost,
       },
       events,
@@ -653,22 +923,24 @@ export function computeAutoGraphLayout(
   };
 
   const isScoreBetter = (a: LayoutScore, b: LayoutScore): boolean => {
+    if (Math.abs(a.weightedOcclusions - b.weightedOcclusions) > 1e-6) {
+      return a.weightedOcclusions < b.weightedOcclusions;
+    }
     if (a.totalOcclusions !== b.totalOcclusions) {
       return a.totalOcclusions < b.totalOcclusions;
     }
     if (a.strongOcclusions !== b.strongOcclusions) {
       return a.strongOcclusions < b.strongOcclusions;
     }
-    if (Math.abs(a.penetrationPx - b.penetrationPx) > 1) {
-      return a.penetrationPx < b.penetrationPx;
+    if (Math.abs(a.weightedPenetrationPx - b.weightedPenetrationPx) > 1) {
+      return a.weightedPenetrationPx < b.weightedPenetrationPx;
     }
     return a.compactnessCost < b.compactnessCost - 1;
   };
 
   /**
    * Moves `movedCardId` to `targetY` and resolves any vertical overlaps within
-   * its column by pushing cards above it upward and cards below it downward.
-   * Returns a rollback array of `[pos, previousY]` pairs.
+   * its column without disturbing pinned cards.
    */
   const applyColumnSafeShift = (
     movedCardId: string,
@@ -678,40 +950,13 @@ export function computeAutoGraphLayout(
     const col = columnCardsByStep.get(step)!;
     const snapshot: Array<[CardLayoutPosition, number]> = col.map((p) => [p, p.posY]);
 
+    if (pinnedIds.has(movedCardId)) {
+      return snapshot;
+    }
+
     const movedPos = posById.get(movedCardId)!;
     movedPos.posY = Math.round(targetY);
-
-    if (col.length > 1) {
-      const sorted = [...col].sort((a, b) => {
-        if (a.posY !== b.posY) return a.posY - b.posY;
-        if (a.cardId === movedCardId) return -1;
-        if (b.cardId === movedCardId) return 1;
-        return a.cardId.localeCompare(b.cardId);
-      });
-      const movedIdx = sorted.findIndex((p) => p.cardId === movedCardId);
-
-      // Push cards above movedCard upward if they overlap
-      for (let i = movedIdx - 1; i >= 0; i--) {
-        const curr = sorted[i]!;
-        const below = sorted[i + 1]!;
-        const currHeight = dimsById.get(curr.cardId)!.height;
-        const maxAllowedY = below.posY - currHeight - effectiveMinVerticalGap;
-        if (curr.posY > maxAllowedY) {
-          curr.posY = Math.round(maxAllowedY);
-        }
-      }
-
-      // Push cards below movedCard downward if they overlap
-      for (let i = movedIdx + 1; i < sorted.length; i++) {
-        const prev = sorted[i - 1]!;
-        const curr = sorted[i]!;
-        const prevHeight = dimsById.get(prev.cardId)!.height;
-        const minAllowedY = prev.posY + prevHeight + effectiveMinVerticalGap;
-        if (curr.posY < minAllowedY) {
-          curr.posY = Math.round(minAllowedY);
-        }
-      }
-    }
+    resolveColumnOverlapsRespectingPins(col, movedCardId);
 
     return snapshot;
   };
@@ -734,6 +979,7 @@ export function computeAutoGraphLayout(
       candidateY: number,
       best: MoveCandidate | null
     ): MoveCandidate | null => {
+      if (pinnedIds.has(cardId)) return best;
       const roundedY = Math.round(candidateY);
       const snapshot = applyColumnSafeShift(cardId, roundedY);
       const { score } = evaluateLayout(false);
@@ -764,9 +1010,9 @@ export function computeAutoGraphLayout(
         const tgtPos = posById.get(ev.edge.targetCardId)!;
         const tgtH = dimsById.get(ev.edge.targetCardId)!.height;
 
-        involvedCards.add(ev.obstacleId);
-        involvedCards.add(ev.edge.sourceCardId);
-        involvedCards.add(ev.edge.targetCardId);
+        if (!pinnedIds.has(ev.obstacleId)) involvedCards.add(ev.obstacleId);
+        if (!pinnedIds.has(ev.edge.sourceCardId)) involvedCards.add(ev.edge.sourceCardId);
+        if (!pinnedIds.has(ev.edge.targetCardId)) involvedCards.add(ev.edge.targetCardId);
 
         // 1. Shift the occluded intermediate card completely below or above the Bezier curve
         if (Number.isFinite(ev.curveMaxY)) {
@@ -803,11 +1049,10 @@ export function computeAutoGraphLayout(
       }
 
       // 3. If targeted local shifts cannot reduce occlusions further, scan vertical lanes
-      // for every card involved in an occlusion to find a clean open corridor.
       if (
         !bestMove ||
-        (bestMove.score.totalOcclusions >= currentScore.totalOcclusions &&
-          bestMove.score.penetrationPx >= currentScore.penetrationPx - 1)
+        (bestMove.score.weightedOcclusions >= currentScore.weightedOcclusions &&
+          bestMove.score.weightedPenetrationPx >= currentScore.weightedPenetrationPx - 1)
       ) {
         let minY = Number.POSITIVE_INFINITY;
         let maxY = Number.NEGATIVE_INFINITY;
@@ -834,15 +1079,60 @@ export function computeAutoGraphLayout(
     }
   }
 
-  // 5. Normalize vertical origin so the topmost card starts cleanly at BASELINE_Y
-  let minFinalY = Number.POSITIVE_INFINITY;
-  for (const pos of posById.values()) {
-    if (pos.posY < minFinalY) minFinalY = pos.posY;
+  // 5. Optional orthogonal grid alignment for Flow boards: align every unpinned card's
+  // Y coordinate onto shared horizontal row lanes while respecting pinned obstacles.
+  if (options.gridMode) {
+    const firstPinned = activeCards.find((c) => pinnedIds.has(c.id));
+    const rowOriginY = firstPinned ? Math.round(firstPinned.posY) : BASELINE_Y;
+
+    for (const col of columnCardsByStep.values()) {
+      const usedRows = new Set<number>();
+      const unpinnedInCol = col
+        .filter((p) => !pinnedIds.has(p.cardId))
+        .sort((a, b) => a.posY - b.posY || a.cardId.localeCompare(b.cardId));
+
+      for (const p of unpinnedInCol) {
+        const dims = dimsById.get(p.cardId)!;
+        const desiredRow = Math.round((p.posY - rowOriginY) / rowPitch);
+        const isRowFree = (r: number) => {
+          if (usedRows.has(r)) return false;
+          const candidateY = rowOriginY + r * rowPitch;
+          return !pinnedBoxes.some((box) =>
+            rectsOverlap(p.posX, candidateY, dims.width, dims.height, box.x, box.y, box.w, box.h, 8)
+          );
+        };
+
+        let chosenRow = desiredRow;
+        if (!isRowFree(chosenRow)) {
+          for (let d = 1; d <= 100; d++) {
+            if (isRowFree(desiredRow + d)) {
+              chosenRow = desiredRow + d;
+              break;
+            }
+            if (isRowFree(desiredRow - d)) {
+              chosenRow = desiredRow - d;
+              break;
+            }
+          }
+        }
+        usedRows.add(chosenRow);
+        p.posY = Math.round(rowOriginY + chosenRow * rowPitch);
+      }
+    }
   }
-  if (Number.isFinite(minFinalY)) {
-    const shiftY = BASELINE_Y - minFinalY;
+
+  // 6. Normalize vertical origin so the topmost card starts cleanly at BASELINE_Y
+  // (skipped when pinned cards anchor the coordinate space).
+  if (pinnedIds.size === 0) {
+    let minFinalY = Number.POSITIVE_INFINITY;
     for (const pos of posById.values()) {
-      pos.posY = Math.round(pos.posY + shiftY);
+      if (pos.posY < minFinalY) minFinalY = pos.posY;
+    }
+    if (Number.isFinite(minFinalY)) {
+      const shiftY = BASELINE_Y - minFinalY;
+      for (const pos of posById.values()) {
+        pos.posY = Math.round(pos.posY + shiftY);
+      }
     }
   }
 
@@ -851,23 +1141,47 @@ export function computeAutoGraphLayout(
 
 /**
  * Computes a deterministic force-directed layout for flat relationship boards
- * (many-body repulsion + spring attraction + bounding-box collision resolution)
- * so cyclic and non-temporal networks untangle cleanly without overlapping cards.
+ * (many-body repulsion + relation-weighted spring attraction + bounding-box collision resolution)
+ * with support for pinned anchor cards and optional orthogonal grid snapping.
  */
 export function computeForceDirectedLayout(
   cards: Card[],
   edges: Edge[],
-  nodeDimensions?: ReadonlyMap<string, CardDimensions>
+  nodeDimensions?: ReadonlyMap<string, CardDimensions>,
+  options: AutoLayoutOptions = {}
 ): CardLayoutPosition[] {
   const activeCards = cards.filter((c) => c.deletedAt === null);
   if (activeCards.length === 0) return [];
   if (activeCards.length === 1) {
-    return [{ cardId: activeCards[0]!.id, posX: START_X, posY: BASELINE_Y }];
+    const only = activeCards[0]!;
+    return [
+      {
+        cardId: only.id,
+        posX: only.isPinned ? Math.round(only.posX) : START_X,
+        posY: only.isPinned ? Math.round(only.posY) : BASELINE_Y,
+      },
+    ];
+  }
+
+  const pinnedIds = new Set<string>(
+    activeCards.filter((c) => Boolean(c.isPinned)).map((c) => c.id)
+  );
+  if (pinnedIds.size === activeCards.length) {
+    return activeCards.map((c) => ({
+      cardId: c.id,
+      posX: Math.round(c.posX),
+      posY: Math.round(c.posY),
+    }));
   }
 
   const dimsById = new Map<string, CardDimensions>();
+  let maxCardWidth = DEFAULT_CARD_WIDTH;
+  let maxCardHeight = DEFAULT_CARD_HEIGHT;
   for (const card of activeCards) {
-    dimsById.set(card.id, estimateCardDimensions(card, nodeDimensions));
+    const dims = estimateCardDimensions(card, nodeDimensions);
+    dimsById.set(card.id, dims);
+    if (dims.width > maxCardWidth) maxCardWidth = dims.width;
+    if (dims.height > maxCardHeight) maxCardHeight = dims.height;
   }
 
   // Scale force-directed canvas area, spring length, repulsion, and padding with card count
@@ -876,29 +1190,69 @@ export function computeForceDirectedLayout(
   const radius = Math.max(260, Math.sqrt(n) * 260);
   const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
-  // Deterministic initial placement: circle for small boards, golden-angle spiral for 16+ cards
+  // Compute centroid of pinned cards so unpinned nodes orbit around anchors
+  let anchorCenterX = 0;
+  let anchorCenterY = 0;
+  if (pinnedIds.size > 0) {
+    for (const card of activeCards) {
+      if (!pinnedIds.has(card.id)) continue;
+      const dims = dimsById.get(card.id)!;
+      anchorCenterX += card.posX + dims.width / 2;
+      anchorCenterY += card.posY + dims.height / 2;
+    }
+    anchorCenterX /= pinnedIds.size;
+    anchorCenterY /= pinnedIds.size;
+  }
+
+  // Deterministic initial placement using card center coordinates (x, y)
   const state = activeCards.map((card, i) => {
+    const dims = dimsById.get(card.id)!;
+    const pinned = pinnedIds.has(card.id);
+    if (pinned) {
+      return {
+        id: card.id,
+        x: Math.round(card.posX) + dims.width / 2,
+        y: Math.round(card.posY) + dims.height / 2,
+        vx: 0,
+        vy: 0,
+        w: dims.width,
+        h: dims.height,
+        pinned: true,
+        origPosX: Math.round(card.posX),
+        origPosY: Math.round(card.posY),
+      };
+    }
     const angle = n >= 16 ? i * goldenAngle : (2 * Math.PI * i) / n;
     const r = n >= 16 ? radius * Math.sqrt((i + 0.5) / n) : radius;
     return {
       id: card.id,
-      x: Math.cos(angle) * r,
-      y: Math.sin(angle) * r,
+      x: anchorCenterX + Math.cos(angle) * r,
+      y: anchorCenterY + Math.sin(angle) * r,
       vx: 0,
       vy: 0,
-      w: dimsById.get(card.id)!.width,
-      h: dimsById.get(card.id)!.height,
+      w: dims.width,
+      h: dims.height,
+      pinned: false,
+      origPosX: Math.round(card.posX),
+      origPosY: Math.round(card.posY),
     };
   });
   const byId = new Map(state.map((s) => [s.id, s]));
 
-  const activeEdges = edges.filter(
-    (e) =>
-      e.deletedAt === null &&
-      byId.has(e.sourceCardId) &&
-      byId.has(e.targetCardId) &&
-      e.sourceCardId !== e.targetCardId
-  );
+  const weightedEdges: Array<{ source: string; target: string; weight: number }> = [];
+  for (const e of edges) {
+    if (
+      e.deletedAt !== null ||
+      !byId.has(e.sourceCardId) ||
+      !byId.has(e.targetCardId) ||
+      e.sourceCardId === e.targetCardId
+    ) {
+      continue;
+    }
+    const weight = resolveEdgeWeight(e.relationType, options.edgeWeights);
+    if (weight <= 0) continue;
+    weightedEdges.push({ source: e.sourceCardId, target: e.targetCardId, weight });
+  }
 
   const REPULSION = Math.round(180000 * scale * scale);
   const SPRING_LENGTH = Math.round(360 * Math.min(2.2, 0.85 + scale * 0.35));
@@ -913,6 +1267,7 @@ export function computeForceDirectedLayout(
       for (let j = i + 1; j < state.length; j++) {
         const a = state[i]!;
         const b = state[j]!;
+        if (a.pinned && b.pinned) continue;
         const minDx = (a.w + b.w) / 2 + COLLISION_PAD;
         const minDy = (a.h + b.h) / 2 + COLLISION_PAD;
         const dx = b.x - a.x;
@@ -921,13 +1276,27 @@ export function computeForceDirectedLayout(
         const overlapY = minDy - Math.abs(dy);
         if (overlapX > 0 && overlapY > 0) {
           if (overlapX < overlapY) {
-            const push = (overlapX / 2) * (dx >= 0 ? 1 : -1);
-            a.x -= push;
-            b.x += push;
+            const sign = dx >= 0 ? 1 : -1;
+            if (a.pinned) {
+              b.x += overlapX * sign;
+            } else if (b.pinned) {
+              a.x -= overlapX * sign;
+            } else {
+              const push = (overlapX / 2) * sign;
+              a.x -= push;
+              b.x += push;
+            }
           } else {
-            const push = (overlapY / 2) * (dy >= 0 ? 1 : -1);
-            a.y -= push;
-            b.y += push;
+            const sign = dy >= 0 ? 1 : -1;
+            if (a.pinned) {
+              b.y += overlapY * sign;
+            } else if (b.pinned) {
+              a.y -= overlapY * sign;
+            } else {
+              const push = (overlapY / 2) * sign;
+              a.y -= push;
+              b.y += push;
+            }
           }
         }
       }
@@ -940,6 +1309,7 @@ export function computeForceDirectedLayout(
       for (let j = i + 1; j < state.length; j++) {
         const a = state[i]!;
         const b = state[j]!;
+        if (a.pinned && b.pinned) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const distSq = dx * dx + dy * dy + 100;
@@ -947,33 +1317,45 @@ export function computeForceDirectedLayout(
         const force = REPULSION / distSq;
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
-        a.vx -= fx;
-        a.vy -= fy;
-        b.vx += fx;
-        b.vy += fy;
+        if (!a.pinned) {
+          a.vx -= fx;
+          a.vy -= fy;
+        }
+        if (!b.pinned) {
+          b.vx += fx;
+          b.vy += fy;
+        }
       }
     }
 
-    // 2. Spring attraction along edges
-    for (const edge of activeEdges) {
-      const a = byId.get(edge.sourceCardId)!;
-      const b = byId.get(edge.targetCardId)!;
+    // 2. Relation-weighted spring attraction along edges
+    for (const edge of weightedEdges) {
+      const a = byId.get(edge.source)!;
+      const b = byId.get(edge.target)!;
+      if (a.pinned && b.pinned) continue;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.max(1, Math.hypot(dx, dy));
-      const disp = dist - SPRING_LENGTH;
-      const fx = (dx / dist) * disp * SPRING_K;
-      const fy = (dy / dist) * disp * SPRING_K;
-      a.vx += fx;
-      a.vy += fy;
-      b.vx -= fx;
-      b.vy -= fy;
+      const targetLen = SPRING_LENGTH / (0.65 + 0.35 * edge.weight);
+      const disp = dist - targetLen;
+      const k = SPRING_K * edge.weight;
+      const fx = (dx / dist) * disp * k;
+      const fy = (dy / dist) * disp * k;
+      if (!a.pinned) {
+        a.vx += fx;
+        a.vy += fy;
+      }
+      if (!b.pinned) {
+        b.vx -= fx;
+        b.vy -= fy;
+      }
     }
 
-    // 3. Mild centering force + velocity integration
+    // 3. Mild centering force + velocity integration (skip pinned nodes)
     for (const node of state) {
-      node.vx = (node.vx - node.x * CENTER_GRAVITY) * DAMPING;
-      node.vy = (node.vy - node.y * CENTER_GRAVITY) * DAMPING;
+      if (node.pinned) continue;
+      node.vx = (node.vx - (node.x - anchorCenterX) * CENTER_GRAVITY) * DAMPING;
+      node.vy = (node.vy - (node.y - anchorCenterY) * CENTER_GRAVITY) * DAMPING;
       node.x += Math.max(-80, Math.min(80, node.vx));
       node.y += Math.max(-80, Math.min(80, node.vy));
     }
@@ -983,21 +1365,158 @@ export function computeForceDirectedLayout(
   }
 
   // Final pure collision-resolution passes guarantee zero overlap on large graphs
-  for (let pass = 0; pass < 10; pass++) {
+  for (let pass = 0; pass < 12; pass++) {
     resolveCollisions();
   }
 
-  // Normalize top-left origin to (START_X, BASELINE_Y)
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  for (const node of state) {
-    if (node.x < minX) minX = node.x;
-    if (node.y < minY) minY = node.y;
+  // Convert center coordinates back to top-left positions
+  const results = state.map((node) => ({
+    cardId: node.id,
+    posX: node.pinned ? node.origPosX : Math.round(node.x - node.w / 2),
+    posY: node.pinned ? node.origPosY : Math.round(node.y - node.h / 2),
+    w: node.w,
+    h: node.h,
+    pinned: node.pinned,
+  }));
+
+  // Normalize top-left origin to (START_X, BASELINE_Y) when no pinned anchors exist
+  if (pinnedIds.size === 0) {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    for (const r of results) {
+      if (r.posX < minX) minX = r.posX;
+      if (r.posY < minY) minY = r.posY;
+    }
+    for (const r of results) {
+      r.posX = Math.round(r.posX - minX + START_X);
+      r.posY = Math.round(r.posY - minY + BASELINE_Y);
+    }
   }
 
-  return state.map((node) => ({
-    cardId: node.id,
-    posX: Math.round(node.x - minX + START_X),
-    posY: Math.round(node.y - minY + BASELINE_Y),
-  }));
+  // Optional orthogonal grid snapping: align unpinned cards onto clean rows & columns
+  if (options.gridMode) {
+    const colGap = options.gridColumnGap ?? GRID_COLUMN_GAP;
+    const rowGap = options.gridRowGap ?? GRID_ROW_GAP;
+    const colPitch = Math.round(maxCardWidth + colGap);
+    const rowPitch = Math.round(maxCardHeight + rowGap);
+
+    const pinnedResults = results.filter((r) => r.pinned);
+    const originX = pinnedResults.length > 0 ? pinnedResults[0]!.posX : START_X;
+    const originY = pinnedResults.length > 0 ? pinnedResults[0]!.posY : BASELINE_Y;
+
+    const occupiedCells = new Set<string>();
+    const cellKey = (c: number, r: number) => `${c},${r}`;
+    const cellCoords = new Map<string, { col: number; row: number }>();
+
+    const cellHitsPinned = (col: number, row: number, w: number, h: number): boolean => {
+      const px = originX + col * colPitch;
+      const py = originY + row * rowPitch;
+      return pinnedResults.some((p) =>
+        rectsOverlap(px, py, w, h, p.posX, p.posY, p.w, p.h, 8)
+      );
+    };
+
+    // Assign each unpinned card to its nearest unoccupied orthogonal cell
+    const unpinnedResults = results
+      .filter((r) => !r.pinned)
+      .sort((a, b) => a.posY - b.posY || a.posX - b.posX || a.cardId.localeCompare(b.cardId));
+
+    for (const item of unpinnedResults) {
+      const targetCol = Math.round((item.posX - originX) / colPitch);
+      const targetRow = Math.round((item.posY - originY) / rowPitch);
+
+      let bestCol = targetCol;
+      let bestRow = targetRow;
+      let found = false;
+
+      for (let radiusRing = 0; radiusRing <= 30 && !found; radiusRing++) {
+        let ringBestDist = Number.POSITIVE_INFINITY;
+        for (let dc = -radiusRing; dc <= radiusRing; dc++) {
+          for (let dr = -radiusRing; dr <= radiusRing; dr++) {
+            if (Math.max(Math.abs(dc), Math.abs(dr)) !== radiusRing) continue;
+            const c = targetCol + dc;
+            const r = targetRow + dr;
+            if (occupiedCells.has(cellKey(c, r))) continue;
+            if (cellHitsPinned(c, r, item.w, item.h)) continue;
+            const px = originX + c * colPitch;
+            const py = originY + r * rowPitch;
+            const dist = Math.hypot(px - item.posX, py - item.posY);
+            if (dist < ringBestDist) {
+              ringBestDist = dist;
+              bestCol = c;
+              bestRow = r;
+              found = true;
+            }
+          }
+        }
+      }
+
+      occupiedCells.add(cellKey(bestCol, bestRow));
+      cellCoords.set(item.cardId, { col: bestCol, row: bestRow });
+      item.posX = Math.round(originX + bestCol * colPitch);
+      item.posY = Math.round(originY + bestRow * rowPitch);
+    }
+
+    // One-pass pairwise cell swap to shorten total weighted edge lengths
+    if (weightedEdges.length > 0 && unpinnedResults.length >= 2 && unpinnedResults.length <= 40) {
+      const resById = new Map(results.map((r) => [r.cardId, r]));
+      const totalWeightedDistance = () => {
+        let sum = 0;
+        for (const e of weightedEdges) {
+          const a = resById.get(e.source)!;
+          const b = resById.get(e.target)!;
+          sum += Math.hypot(a.posX - b.posX, a.posY - b.posY) * e.weight;
+        }
+        return sum;
+      };
+      let currentDist = totalWeightedDistance();
+      for (let i = 0; i < unpinnedResults.length; i++) {
+        for (let j = i + 1; j < unpinnedResults.length; j++) {
+          const a = unpinnedResults[i]!;
+          const b = unpinnedResults[j]!;
+          const cellA = cellCoords.get(a.cardId)!;
+          const cellB = cellCoords.get(b.cardId)!;
+          if (
+            cellHitsPinned(cellB.col, cellB.row, a.w, a.h) ||
+            cellHitsPinned(cellA.col, cellA.row, b.w, b.h)
+          ) {
+            continue;
+          }
+          const prevAX = a.posX;
+          const prevAY = a.posY;
+          a.posX = b.posX;
+          a.posY = b.posY;
+          b.posX = prevAX;
+          b.posY = prevAY;
+          const nextDist = totalWeightedDistance();
+          if (nextDist < currentDist - 1) {
+            currentDist = nextDist;
+            cellCoords.set(a.cardId, cellB);
+            cellCoords.set(b.cardId, cellA);
+          } else {
+            b.posX = a.posX;
+            b.posY = a.posY;
+            a.posX = prevAX;
+            a.posY = prevAY;
+          }
+        }
+      }
+    }
+
+    // Re-normalize origin to (START_X, BASELINE_Y) if no pinned cards
+    if (pinnedIds.size === 0) {
+      let minX = Number.POSITIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      for (const r of results) {
+        if (r.posX < minX) minX = r.posX;
+        if (r.posY < minY) minY = r.posY;
+      }
+      for (const r of results) {
+        r.posX = Math.round(r.posX - minX + START_X);
+        r.posY = Math.round(r.posY - minY + BASELINE_Y);
+      }
+    }
+  }
+
+  return results.map(({ cardId, posX, posY }) => ({ cardId, posX, posY }));
 }
