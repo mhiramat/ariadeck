@@ -48,11 +48,32 @@ export interface LightboxState {
   attachmentId: string;
 }
 
+export interface CardPositionSnapshot {
+  cardId: string;
+  posX: number;
+  posY: number;
+}
+
+export interface PositionHistoryEntry {
+  label: string;
+  before: CardPositionSnapshot[];
+  after: CardPositionSnapshot[];
+}
+
+export interface BoardPositionHistory {
+  undo: PositionHistoryEntry[];
+  redo: PositionHistoryEntry[];
+}
+
+const MAX_POSITION_HISTORY = 50;
+
 export interface BoardStoreState {
   boards: Board[];
   activeBoardId: string | null;
   graph: BoardGraph | null;
   selectedCardId: string | null;
+  selectedCardIds: string[];
+  positionHistoryByBoard: Record<string, BoardPositionHistory>;
   lightboxState: LightboxState | null;
   boardListOpen: boolean;
   conflictModalOpen: boolean;
@@ -93,6 +114,7 @@ export interface BoardStoreState {
   toggleBoardList: () => void;
   setBoardListOpen: (open: boolean) => void;
   selectCard: (cardId: string | null) => void;
+  setSelectedCardIds: (cardIds: string[]) => void;
   openLightbox: (cardId: string, attachmentId: string) => void;
   closeLightbox: () => void;
   setViewMode: (mode: DesktopViewMode) => void;
@@ -104,6 +126,7 @@ export interface BoardStoreState {
     displayMode?: CardDisplayMode;
     posX?: number;
     posY?: number;
+    isPinned?: boolean;
   }) => Promise<Card | null>;
   updateCard: (
     cardId: string,
@@ -116,6 +139,7 @@ export interface BoardStoreState {
       tags?: string[];
       posX?: number;
       posY?: number;
+      isPinned?: boolean;
       timelineOrder?: number | null;
       startAt?: string | null;
       endAt?: string | null;
@@ -124,6 +148,16 @@ export interface BoardStoreState {
   updateCardPositions: (
     positions: Array<{ cardId: string; posX: number; posY: number }>
   ) => Promise<void>;
+  commitPositionChanges: (
+    nextPositions: CardPositionSnapshot[],
+    options?: {
+      label?: string;
+      beforePositions?: CardPositionSnapshot[];
+    }
+  ) => Promise<boolean>;
+  undoPositionChange: () => Promise<boolean>;
+  redoPositionChange: () => Promise<boolean>;
+  togglePinCards: (cardIds: string[], pinned?: boolean) => Promise<void>;
   deleteCard: (cardId: string) => Promise<void>;
   attachImageToCard: (
     cardId: string,
@@ -259,6 +293,8 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     activeBoardId: null,
     graph: null,
     selectedCardId: null,
+    selectedCardIds: [],
+    positionHistoryByBoard: {},
     lightboxState: null,
     boardListOpen: false,
     conflictModalOpen: false,
@@ -399,13 +435,15 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
         boards: [],
         activeBoardId: null,
         selectedCardId: null,
+        selectedCardIds: [],
+        positionHistoryByBoard: {},
         connectionStatus: 'disconnected',
       });
     },
 
     selectBoard: async (boardId) => {
       const switchId = ++boardSwitchSeq;
-      set({ loading: true, selectedCardId: null });
+      set({ loading: true, selectedCardId: null, selectedCardIds: [] });
       try {
         const graph = await api.getBoardGraph(boardId);
         if (switchId !== boardSwitchSeq) return;
@@ -527,6 +565,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
               activeBoardId: null,
               graph: null,
               selectedCardId: null,
+              selectedCardIds: [],
               lightboxState: null,
             });
           } else {
@@ -548,10 +587,13 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
         }
 
         const switchedBoard = targetBoardId !== requestedBoardId;
+        const cardIdSet = new Set(graph.cards.map((c) => c.id));
         const currentSelectedCardId = switchedBoard ? null : get().selectedCardId;
         const stillExists =
-          currentSelectedCardId !== null &&
-          graph.cards.some((c) => c.id === currentSelectedCardId);
+          currentSelectedCardId !== null && cardIdSet.has(currentSelectedCardId);
+        const nextSelectedIds = switchedBoard
+          ? []
+          : get().selectedCardIds.filter((id) => cardIdSet.has(id));
         const nextViewMode =
           (graph.board.boardType ?? 'flow') === 'flat' ? 'graph' : get().viewMode;
 
@@ -559,7 +601,12 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
           boards,
           activeBoardId: targetBoardId,
           graph,
-          selectedCardId: stillExists ? currentSelectedCardId : null,
+          selectedCardId: stillExists
+            ? currentSelectedCardId
+            : nextSelectedIds.length === 1
+              ? nextSelectedIds[0]!
+              : null,
+          selectedCardIds: nextSelectedIds,
           lightboxState: switchedBoard ? null : get().lightboxState,
           viewMode: nextViewMode,
         });
@@ -568,7 +615,20 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
-    selectCard: (cardId) => set({ selectedCardId: cardId }),
+    selectCard: (cardId) =>
+      set({
+        selectedCardId: cardId,
+        selectedCardIds: cardId ? [cardId] : [],
+      }),
+
+    setSelectedCardIds: (cardIds) => {
+      const unique = Array.from(new Set(cardIds.filter(Boolean)));
+      set({
+        selectedCardIds: unique,
+        selectedCardId: unique.length === 1 ? unique[0]! : null,
+      });
+    },
+
     openLightbox: (cardId, attachmentId) => set({ lightboxState: { cardId, attachmentId } }),
     closeLightbox: () => set({ lightboxState: null }),
 
@@ -580,7 +640,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       try {
         const card = await api.createCard({ boardId, ...input });
         await get().refreshActiveBoard();
-        set({ selectedCardId: card.id });
+        set({ selectedCardId: card.id, selectedCardIds: [card.id] });
         return card;
       } catch (error) {
         get().pushToast(
@@ -618,13 +678,195 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
+    commitPositionChanges: async (nextPositions, options = {}) => {
+      const boardId = get().activeBoardId;
+      const graph = get().graph;
+      if (!boardId || !graph || nextPositions.length === 0) return false;
+
+      const currentById = new Map(graph.cards.map((c) => [c.id, c]));
+      const beforeOverrideById = new Map(
+        (options.beforePositions ?? []).map((p) => [p.cardId, p])
+      );
+
+      const before: CardPositionSnapshot[] = [];
+      const after: CardPositionSnapshot[] = [];
+
+      for (const next of nextPositions) {
+        const current = currentById.get(next.cardId);
+        if (!current) continue;
+        const beforeSource = beforeOverrideById.get(next.cardId);
+        const prevX = Math.round(beforeSource ? beforeSource.posX : current.posX);
+        const prevY = Math.round(beforeSource ? beforeSource.posY : current.posY);
+        const nextX = Math.round(next.posX);
+        const nextY = Math.round(next.posY);
+        if (prevX === nextX && prevY === nextY) continue;
+        before.push({ cardId: next.cardId, posX: prevX, posY: prevY });
+        after.push({ cardId: next.cardId, posX: nextX, posY: nextY });
+      }
+
+      if (after.length === 0) return false;
+
+      const label = options.label ?? 'layout change';
+      const afterMap = new Map(after.map((p) => [p.cardId, p]));
+
+      set((state) => {
+        const existing = state.positionHistoryByBoard[boardId] ?? { undo: [], redo: [] };
+        const nextUndo = [...existing.undo, { label, before, after }].slice(-MAX_POSITION_HISTORY);
+        return {
+          graph: state.graph
+            ? {
+                ...state.graph,
+                cards: state.graph.cards.map((c) => {
+                  const target = afterMap.get(c.id);
+                  return target ? { ...c, posX: target.posX, posY: target.posY } : c;
+                }),
+              }
+            : null,
+          positionHistoryByBoard: {
+            ...state.positionHistoryByBoard,
+            [boardId]: { undo: nextUndo, redo: [] },
+          },
+        };
+      });
+
+      await get().updateCardPositions(after);
+      return true;
+    },
+
+    undoPositionChange: async () => {
+      const boardId = get().activeBoardId;
+      const graph = get().graph;
+      if (!boardId || !graph) return false;
+      const history = get().positionHistoryByBoard[boardId];
+      if (!history || history.undo.length === 0) return false;
+
+      const entry = history.undo[history.undo.length - 1]!;
+      const activeIds = new Set(graph.cards.map((c) => c.id));
+      const restorePositions = entry.before.filter((p) => activeIds.has(p.cardId));
+      const restoreMap = new Map(restorePositions.map((p) => [p.cardId, p]));
+
+      set((state) => {
+        const curr = state.positionHistoryByBoard[boardId] ?? { undo: [], redo: [] };
+        return {
+          graph: state.graph
+            ? {
+                ...state.graph,
+                cards: state.graph.cards.map((c) => {
+                  const target = restoreMap.get(c.id);
+                  return target ? { ...c, posX: target.posX, posY: target.posY } : c;
+                }),
+              }
+            : null,
+          positionHistoryByBoard: {
+            ...state.positionHistoryByBoard,
+            [boardId]: {
+              undo: curr.undo.slice(0, -1),
+              redo: [...curr.redo, entry].slice(-MAX_POSITION_HISTORY),
+            },
+          },
+        };
+      });
+
+      if (restorePositions.length > 0) {
+        await get().updateCardPositions(restorePositions);
+      }
+      get().pushToast('info', `Undid ${entry.label}.`);
+      return true;
+    },
+
+    redoPositionChange: async () => {
+      const boardId = get().activeBoardId;
+      const graph = get().graph;
+      if (!boardId || !graph) return false;
+      const history = get().positionHistoryByBoard[boardId];
+      if (!history || history.redo.length === 0) return false;
+
+      const entry = history.redo[history.redo.length - 1]!;
+      const activeIds = new Set(graph.cards.map((c) => c.id));
+      const applyPositions = entry.after.filter((p) => activeIds.has(p.cardId));
+      const applyMap = new Map(applyPositions.map((p) => [p.cardId, p]));
+
+      set((state) => {
+        const curr = state.positionHistoryByBoard[boardId] ?? { undo: [], redo: [] };
+        return {
+          graph: state.graph
+            ? {
+                ...state.graph,
+                cards: state.graph.cards.map((c) => {
+                  const target = applyMap.get(c.id);
+                  return target ? { ...c, posX: target.posX, posY: target.posY } : c;
+                }),
+              }
+            : null,
+          positionHistoryByBoard: {
+            ...state.positionHistoryByBoard,
+            [boardId]: {
+              undo: [...curr.undo, entry].slice(-MAX_POSITION_HISTORY),
+              redo: curr.redo.slice(0, -1),
+            },
+          },
+        };
+      });
+
+      if (applyPositions.length > 0) {
+        await get().updateCardPositions(applyPositions);
+      }
+      get().pushToast('info', `Redid ${entry.label}.`);
+      return true;
+    },
+
+    togglePinCards: async (cardIds, pinned) => {
+      const graph = get().graph;
+      if (!graph || cardIds.length === 0) return;
+      const uniqueIds = Array.from(new Set(cardIds));
+      const cardById = new Map(graph.cards.map((c) => [c.id, c]));
+      const targets = uniqueIds
+        .map((id) => cardById.get(id))
+        .filter((c): c is Card => Boolean(c));
+      if (targets.length === 0) return;
+
+      const nextPinned =
+        pinned !== undefined ? pinned : targets.some((c) => !c.isPinned);
+
+      try {
+        await Promise.all(
+          targets.map((c) => api.updateCard(c.id, { isPinned: nextPinned }))
+        );
+        await get().refreshActiveBoard();
+        get().pushToast(
+          'info',
+          targets.length === 1
+            ? nextPinned
+              ? `Pinned "${targets[0]!.title}".`
+              : `Unpinned "${targets[0]!.title}".`
+            : nextPinned
+              ? `Pinned ${targets.length} cards.`
+              : `Unpinned ${targets.length} cards.`
+        );
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to update pin state.'
+        );
+      }
+    },
+
     deleteCard: async (cardId) => {
       try {
         await api.deleteCard(cardId);
-        set((state) => ({
-          selectedCardId: state.selectedCardId === cardId ? null : state.selectedCardId,
-          lightboxState: state.lightboxState?.cardId === cardId ? null : state.lightboxState,
-        }));
+        set((state) => {
+          const nextIds = state.selectedCardIds.filter((id) => id !== cardId);
+          return {
+            selectedCardIds: nextIds,
+            selectedCardId:
+              state.selectedCardId === cardId
+                ? nextIds.length === 1
+                  ? nextIds[0]!
+                  : null
+                : state.selectedCardId,
+            lightboxState: state.lightboxState?.cardId === cardId ? null : state.lightboxState,
+          };
+        });
         await get().refreshActiveBoard();
       } catch (error) {
         get().pushToast(

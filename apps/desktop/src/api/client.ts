@@ -110,6 +110,7 @@ export interface AriadeckApiClient {
     tags?: string[];
     posX?: number;
     posY?: number;
+    isPinned?: boolean;
   }): Promise<Card>;
   updateCard(
     cardId: string,
@@ -122,6 +123,7 @@ export interface AriadeckApiClient {
       tags?: string[];
       posX?: number;
       posY?: number;
+      isPinned?: boolean;
       timelineOrder?: number | null;
       startAt?: string | null;
       endAt?: string | null;

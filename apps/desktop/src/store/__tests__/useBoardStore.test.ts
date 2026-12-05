@@ -298,4 +298,82 @@ describe('useBoardStore', () => {
     expect(store.getState().connectionStatus).toBe('connected');
     unsubscribe();
   });
+
+  it('tracks multi-step position Undo/Redo, clears Redo on new moves, and supports multi-select & bulk pin', async () => {
+    const board = makeBoard('board-1');
+    const cards = [
+      { ...makeCard('c1', 'Alpha'), posX: 100, posY: 100, isPinned: false },
+      { ...makeCard('c2', 'Beta'), posX: 400, posY: 100, isPinned: false },
+    ];
+
+    const api = {
+      listBoards: vi.fn().mockResolvedValue([board]),
+      getBoardGraph: vi.fn().mockImplementation(() =>
+        Promise.resolve({
+          board,
+          cards: cards.map((c) => ({ ...c })),
+          edges: [],
+          attachments: [],
+        })
+      ),
+      updateCard: vi.fn().mockImplementation((id: string, patch: Partial<Card>) => {
+        const target = cards.find((c) => c.id === id);
+        if (target) Object.assign(target, patch);
+        return Promise.resolve(target);
+      }),
+    } as unknown as AriadeckApiClient;
+
+    const store = createBoardStore(api);
+    await store.getState().initialize();
+
+    // Multi-select clears single selectedCardId (inspector) while keeping selectedCardIds
+    store.getState().setSelectedCardIds(['c1', 'c2']);
+    expect(store.getState().selectedCardIds).toEqual(['c1', 'c2']);
+    expect(store.getState().selectedCardId).toBeNull();
+
+    // Commit step 1: Auto-Layout
+    const moved1 = await store.getState().commitPositionChanges(
+      [
+        { cardId: 'c1', posX: 200, posY: 150 },
+        { cardId: 'c2', posX: 500, posY: 150 },
+      ],
+      { label: 'auto-layout' }
+    );
+    expect(moved1).toBe(true);
+    expect(store.getState().graph?.cards.find((c) => c.id === 'c1')?.posX).toBe(200);
+
+    // Commit step 2: Manual drag
+    const moved2 = await store.getState().commitPositionChanges(
+      [{ cardId: 'c1', posX: 260, posY: 220 }],
+      { label: 'card move' }
+    );
+    expect(moved2).toBe(true);
+    expect(store.getState().positionHistoryByBoard['board-1']?.undo).toHaveLength(2);
+
+    // Undo step 2 -> returns c1 to (200, 150)
+    expect(await store.getState().undoPositionChange()).toBe(true);
+    expect(store.getState().graph?.cards.find((c) => c.id === 'c1')?.posX).toBe(200);
+    expect(store.getState().positionHistoryByBoard['board-1']?.redo).toHaveLength(1);
+
+    // Undo step 1 -> returns both cards to (100, 100) and (400, 100)
+    expect(await store.getState().undoPositionChange()).toBe(true);
+    expect(store.getState().graph?.cards.find((c) => c.id === 'c1')?.posX).toBe(100);
+    expect(store.getState().graph?.cards.find((c) => c.id === 'c2')?.posX).toBe(400);
+
+    // Redo step 1 -> reapplies (200, 150) and (500, 150)
+    expect(await store.getState().redoPositionChange()).toBe(true);
+    expect(store.getState().graph?.cards.find((c) => c.id === 'c1')?.posX).toBe(200);
+
+    // New move clears remaining redo stack
+    await store.getState().commitPositionChanges([{ cardId: 'c2', posX: 620, posY: 180 }], {
+      label: 'alignment',
+    });
+    expect(store.getState().positionHistoryByBoard['board-1']?.redo).toHaveLength(0);
+
+    // Bulk pin and unpin
+    await store.getState().togglePinCards(['c1', 'c2']);
+    expect(store.getState().graph?.cards.every((c) => c.isPinned)).toBe(true);
+    await store.getState().togglePinCards(['c1', 'c2']);
+    expect(store.getState().graph?.cards.every((c) => !c.isPinned)).toBe(true);
+  });
 });
