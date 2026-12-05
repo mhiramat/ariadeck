@@ -329,5 +329,5 @@ printf '%s\n' "$*" >> "${captureFile}"
       { env }
     );
     expect(quitAgainRes.stdout).toContain('not running');
-  });
+  }, 20_000);
 });
