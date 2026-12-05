@@ -236,9 +236,18 @@ describe('Ariadeck MCP Server (Resources, Tools, Prompts)', () => {
     const c1 = parseToolText(
       await client.callTool({
         name: 'create_card',
-        arguments: { boardId: flatBoard.id, title: 'Alice' },
+        arguments: { boardId: flatBoard.id, title: 'Alice', isPinned: true },
       })
     ) as Card;
+    expect(c1.isPinned).toBe(true);
+
+    const unpinnedC1 = parseToolText(
+      await client.callTool({
+        name: 'update_card',
+        arguments: { cardId: c1.id, isPinned: false },
+      })
+    ) as Card;
+    expect(unpinnedC1.isPinned).toBe(false);
     const c2 = parseToolText(
       await client.callTool({
         name: 'create_card',

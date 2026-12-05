@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Database from 'better-sqlite3';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { InMemoryStorageAdapter } from '../storage/InMemoryStorageAdapter.js';
 import { SqliteStorageAdapter } from '../storage/SqliteStorageAdapter.js';
@@ -245,5 +246,52 @@ describe('SqliteStorageAdapter external change observation', () => {
 
     reader.pruneOwnOutboxSeqsUpTo(ownEntry.seq);
     expect(reader.isOwnOutboxSeq(ownEntry.seq)).toBe(false);
+  });
+
+  it('persists isPinned on cards and migrates legacy v3 SQLite tables cleanly', async () => {
+    const dbPath = join(tempDir, 'migrate-pinned.db');
+    // Seed a legacy v3 database without the is_pinned column
+    const rawDb = new Database(dbPath);
+    rawDb.exec(`
+      CREATE TABLE boards (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        board_type TEXT NOT NULL DEFAULT 'flow', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        updated_by_device_id TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, deleted_at TEXT
+      );
+      CREATE TABLE cards (
+        id TEXT PRIMARY KEY, board_id TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL DEFAULT '',
+        card_type TEXT NOT NULL DEFAULT 'idea', display_mode TEXT NOT NULL DEFAULT 'standard',
+        status TEXT NOT NULL DEFAULT 'todo', tags_json TEXT NOT NULL DEFAULT '[]',
+        pos_x REAL NOT NULL DEFAULT 0, pos_y REAL NOT NULL DEFAULT 0,
+        timeline_order INTEGER, start_at TEXT, end_at TEXT,
+        split_from_card_id TEXT, merged_from_card_ids_json TEXT, replaced_by_card_ids_json TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by_device_id TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 1, deleted_at TEXT
+      );
+      INSERT INTO boards VALUES ('board-pin', 'Legacy', '', 'flow', '${NOW}', '${NOW}', 'dev', 1, NULL);
+      INSERT INTO cards VALUES ('card-legacy', 'board-pin', 'Old Card', '', 'idea', 'standard', 'todo', '[]', 10, 20, NULL, NULL, NULL, NULL, NULL, NULL, '${NOW}', '${NOW}', 'dev', 1, NULL);
+    `);
+    rawDb.close();
+
+    // Open with SqliteStorageAdapter: auto-migrates is_pinned column defaulting to false
+    const migrated = new SqliteStorageAdapter(dbPath);
+    await migrated.initialize();
+    const legacyCard = await migrated.getCard('card-legacy');
+    expect(legacyCard?.isPinned).toBe(false);
+
+    // Pin and persist
+    await migrated.saveCard({ ...legacyCard!, isPinned: true });
+    await migrated.close();
+
+    // Reopen and verify isPinned persisted as true
+    const reopened = new SqliteStorageAdapter(dbPath);
+    await reopened.initialize();
+    const loaded = await reopened.getCard('card-legacy');
+    expect(loaded?.isPinned).toBe(true);
+
+    // Unpin and persist
+    await reopened.saveCard({ ...loaded!, isPinned: false });
+    expect((await reopened.getCard('card-legacy'))?.isPinned).toBe(false);
+    await reopened.close();
   });
 });

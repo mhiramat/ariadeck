@@ -136,4 +136,29 @@ describe.each([
     // Failed import must not persist any partial board
     expect(await service.listBoards()).toHaveLength(0);
   });
+
+  it('round-trips card isPinned state through JSON export/import and rejects invalid types', async () => {
+    const board = await service.createBoard({ title: 'Pinned Export Board' });
+    await service.createCard({ boardId: board.id, title: 'Anchored', posX: 120, posY: 240, isPinned: true });
+    await service.createCard({ boardId: board.id, title: 'Floating', posX: 400, posY: 240 });
+
+    const exported = await service.exportBoardToJson(board.id);
+    const parsed = parseAndValidateBoardJson(exported.json);
+    expect(parsed.cards.find((c) => c.title === 'Anchored')?.isPinned).toBe(true);
+    expect(parsed.cards.find((c) => c.title === 'Floating')?.isPinned).toBeUndefined();
+
+    const imported = await service.importBoardFromJson(exported.json);
+    expect(imported.cards.find((c) => c.title === 'Anchored')?.isPinned).toBe(true);
+    expect(imported.cards.find((c) => c.title === 'Floating')?.isPinned).toBe(false);
+
+    expect(() =>
+      parseAndValidateBoardJson({
+        format: BOARD_JSON_FORMAT,
+        schemaVersion: BOARD_JSON_SCHEMA_VERSION,
+        board: { title: 'Bad Pin' },
+        cards: [{ id: 'a', title: 'A', isPinned: 'yes' }],
+        edges: [],
+      })
+    ).toThrow(/isPinned: must be a boolean/);
+  });
 });

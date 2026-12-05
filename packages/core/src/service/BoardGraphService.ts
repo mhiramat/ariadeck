@@ -293,6 +293,7 @@ export class BoardGraphService {
       tags: input.tags ? [...input.tags] : [],
       posX,
       posY,
+      isPinned: Boolean(input.isPinned),
       timelineOrder: input.timelineOrder ?? null,
       startAt: input.startAt ?? null,
       endAt: input.endAt ?? null,
@@ -352,6 +353,7 @@ export class BoardGraphService {
       tags: patch.tags !== undefined ? [...patch.tags] : existing.tags,
       posX: patch.posX ?? existing.posX,
       posY: patch.posY ?? existing.posY,
+      isPinned: patch.isPinned !== undefined ? Boolean(patch.isPinned) : Boolean(existing.isPinned),
       timelineOrder:
         patch.timelineOrder !== undefined ? patch.timelineOrder : existing.timelineOrder,
       startAt: patch.startAt !== undefined ? patch.startAt : existing.startAt,
@@ -1577,6 +1579,7 @@ export class BoardGraphService {
         tags: [...src.tags],
         posX: src.posX,
         posY: src.posY,
+        isPinned: Boolean(src.isPinned),
         timelineOrder: src.timelineOrder,
         startAt: src.startAt,
         endAt: src.endAt,

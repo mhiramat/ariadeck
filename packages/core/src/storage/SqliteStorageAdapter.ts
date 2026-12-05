@@ -53,6 +53,7 @@ interface CardRow {
   tags_json: string;
   pos_x: number;
   pos_y: number;
+  is_pinned?: number;
   timeline_order: number | null;
   start_at: string | null;
   end_at: string | null;
@@ -167,6 +168,7 @@ function mapCardRow(row: CardRow): Card {
     tags: JSON.parse(row.tags_json) as string[],
     posX: row.pos_x,
     posY: row.pos_y,
+    isPinned: row.is_pinned === 1,
     timelineOrder: row.timeline_order,
     startAt: row.start_at,
     endAt: row.end_at,
@@ -410,6 +412,19 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     }
   }
 
+  private migrateSchemaV3ToV4(db: Database.Database): void {
+    const cardCols = new Set(
+      (db.prepare('PRAGMA table_info(cards)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!cardCols.has('is_pinned')) {
+      db.exec(
+        'ALTER TABLE cards ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1))'
+      );
+    }
+  }
+
   async initialize(): Promise<void> {
     if (this.db) {
       return;
@@ -423,6 +438,7 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     }
     this.migrateSchemaV1ToV2(db);
     this.migrateSchemaV2ToV3(db);
+    this.migrateSchemaV3ToV4(db);
     this.db = db;
   }
 
@@ -530,12 +546,12 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     db.prepare(
       `INSERT INTO cards (
         id, board_id, title, content, card_type, display_mode, status, tags_json,
-        pos_x, pos_y, timeline_order, start_at, end_at,
+        pos_x, pos_y, is_pinned, timeline_order, start_at, end_at,
         split_from_card_id, merged_from_card_ids_json, replaced_by_card_ids_json,
         created_at, updated_at, updated_by_device_id, version, deleted_at
       ) VALUES (
         @id, @boardId, @title, @content, @cardType, @displayMode, @status, @tagsJson,
-        @posX, @posY, @timelineOrder, @startAt, @endAt,
+        @posX, @posY, @isPinnedInt, @timelineOrder, @startAt, @endAt,
         @splitFromCardId, @mergedFromCardIdsJson, @replacedByCardIdsJson,
         @createdAt, @updatedAt, @updatedByDeviceId, @version, @deletedAt
       )
@@ -549,6 +565,7 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
         tags_json = excluded.tags_json,
         pos_x = excluded.pos_x,
         pos_y = excluded.pos_y,
+        is_pinned = excluded.is_pinned,
         timeline_order = excluded.timeline_order,
         start_at = excluded.start_at,
         end_at = excluded.end_at,
@@ -562,6 +579,7 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     ).run({
       ...card,
       displayMode: normalizeDisplayMode(card.displayMode),
+      isPinnedInt: card.isPinned ? 1 : 0,
       tagsJson: JSON.stringify(card.tags),
       mergedFromCardIdsJson: card.mergedFromCardIds ? JSON.stringify(card.mergedFromCardIds) : null,
       replacedByCardIdsJson: card.replacedByCardIds ? JSON.stringify(card.replacedByCardIds) : null,

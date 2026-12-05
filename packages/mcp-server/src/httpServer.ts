@@ -697,6 +697,7 @@ export function createHttpApp(
           tags: body.tags,
           posX: body.posX,
           posY: body.posY,
+          isPinned: typeof body.isPinned === 'boolean' ? body.isPinned : undefined,
           timelineOrder: body.timelineOrder,
           startAt: body.startAt,
           endAt: body.endAt,

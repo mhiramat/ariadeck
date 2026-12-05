@@ -58,6 +58,7 @@ export interface Card extends SyncMetadata {
 
   posX: number;
   posY: number;
+  isPinned?: boolean;
 
   timelineOrder: number | null;
   startAt: string | null;
@@ -186,6 +187,7 @@ export interface CreateCardInput {
   tags?: string[];
   posX?: number;
   posY?: number;
+  isPinned?: boolean;
   timelineOrder?: number | null;
   startAt?: string | null;
   endAt?: string | null;
@@ -200,6 +202,7 @@ export interface UpdateCardInput {
   tags?: string[];
   posX?: number;
   posY?: number;
+  isPinned?: boolean;
   timelineOrder?: number | null;
   startAt?: string | null;
   endAt?: string | null;

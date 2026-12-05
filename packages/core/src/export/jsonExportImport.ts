@@ -45,6 +45,7 @@ export interface BoardJsonCard {
   tags: string[];
   posX: number;
   posY: number;
+  isPinned?: boolean;
   timelineOrder: number | null;
   startAt: string | null;
   endAt: string | null;
@@ -127,6 +128,7 @@ export function renderBoardGraphToJson(
       tags: [...c.tags],
       posX: c.posX,
       posY: c.posY,
+      ...(c.isPinned ? { isPinned: true } : {}),
       timelineOrder: c.timelineOrder,
       startAt: c.startAt,
       endAt: c.endAt,
@@ -288,6 +290,12 @@ export function parseAndValidateBoardJson(input: string | unknown): BoardJsonExp
         return;
       }
 
+      const isPinned = item.isPinned === undefined ? false : item.isPinned;
+      if (typeof isPinned !== 'boolean') {
+        errors.push(`${prefix}.isPinned: must be a boolean.`);
+        return;
+      }
+
       const timelineOrder = item.timelineOrder ?? null;
       if (
         timelineOrder !== null &&
@@ -320,6 +328,7 @@ export function parseAndValidateBoardJson(input: string | unknown): BoardJsonExp
         tags: [...tagsRaw],
         posX,
         posY,
+        ...(isPinned ? { isPinned: true } : {}),
         timelineOrder,
         startAt,
         endAt,

@@ -248,6 +248,7 @@ export function createAriadeckMcpServer(
         cards: graph.cards.map((c) => ({
           ...c,
           displayMode: c.displayMode ?? 'standard',
+          isPinned: Boolean(c.isPinned),
           attachments: attachmentsByCard.get(c.id) ?? [],
           ...(ranks ? { timelineRank: ranks.get(c.id) ?? 0 } : {}),
         })),
@@ -373,6 +374,10 @@ export function createAriadeckMcpServer(
           'Card type: task, idea, plot_event, or note (default: idea)'
         ),
         tags: z.array(z.string()).optional().describe('Optional list of tags'),
+        isPinned: z
+          .boolean()
+          .optional()
+          .describe('Pin the card position on the board (locks dragging and auto-layout)'),
       },
     },
     async (args) => {
@@ -384,6 +389,7 @@ export function createAriadeckMcpServer(
             content: args.content,
             cardType: args.cardType,
             tags: args.tags,
+            isPinned: args.isPinned,
           },
           MCP_MUTATION_CTX
         );
@@ -410,6 +416,10 @@ export function createAriadeckMcpServer(
         displayMode: CardDisplayModeSchema.optional().describe(
           'Visual card mode: standard, image_cover, or image_only'
         ),
+        isPinned: z
+          .boolean()
+          .optional()
+          .describe('Pin or unpin the card position on the board'),
       },
     },
     async (args) => {
@@ -422,6 +432,7 @@ export function createAriadeckMcpServer(
             status: args.status,
             tags: args.tags,
             displayMode: args.displayMode,
+            isPinned: args.isPinned,
           },
           MCP_MUTATION_CTX
         );

@@ -26,6 +26,7 @@ export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
     tags_json TEXT NOT NULL DEFAULT '[]',
     pos_x REAL NOT NULL DEFAULT 0,
     pos_y REAL NOT NULL DEFAULT 0,
+    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
     timeline_order INTEGER,
     start_at TEXT,
     end_at TEXT,
