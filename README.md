@@ -43,6 +43,7 @@ For detailed architecture and specifications, see the documents in `docs/`:
 - [Phase 1 Implementation Guide](docs/IMPLEMENTATION_GUIDE_PHASE1.md)
 - [Phase 2 Design Specification (Timeline, Jump-Back Loops & Flat Boards)](docs/DESIGN_PHASE2.md)
 - [Phase 3 Design Specification (JPEG/PNG Image Cards & Media Storage)](docs/DESIGN_PHASE3.md)
+- [Linux Desktop App Launcher & Daemon Specification](docs/DESIGN_LAUNCHER.md)
 
 ## Prerequisites
 
@@ -74,14 +75,38 @@ Use the bundled `scripts/ariadeck` launcher to build (if needed), start a single
 Install `ariadeck` into `~/.local/bin/ariadeck` so you can run it from any directory:
 
 ```bash
-pnpm run install:cli   # or: ./scripts/ariadeck install
-ariadeck               # launch single-process UI + API + MCP server & open browser
-ariadeck --dev         # launch hot-reload Vite + tsx watch dev servers
-ariadeck --no-open     # start without opening a browser tab
-ariadeck --port 4000   # override HTTP / UI port
-ariadeck mcp           # run stdio MCP server directly
-ariadeck --help        # show all options
+pnpm run install:cli         # or: ./scripts/ariadeck install
+ariadeck                     # launch single-process UI + API + MCP server & open browser
+ariadeck --open-app          # open Desktop UI in a standalone Chromium --app window
+ariadeck --daemon --open-app # run background daemon and open standalone app window
+ariadeck --quit              # stop a running background daemon
+ariadeck --dev               # launch hot-reload Vite + tsx watch dev servers
+ariadeck --no-open           # start without opening a browser tab
+ariadeck --port 4000         # override HTTP / UI port
+ariadeck mcp                 # run stdio MCP server directly
+ariadeck --help              # show all options
 ```
+
+#### Install as a Linux Desktop Application
+
+Install the Freedesktop `.desktop` launcher (`~/.local/share/applications/ariadeck.desktop`) and hicolor PNG/SVG application icons so you can start Ariadeck from your application menu or dock as a standalone window, and stop the background daemon from the dock's **Quit Ariadeck Daemon** action:
+
+```bash
+pnpm build
+pnpm run install:cli         # recommended: puts `ariadeck` in ~/.local/bin
+pnpm run install:desktop     # installs .desktop launcher and 512x512 PNG + SVG icons
+```
+
+Useful installer options:
+
+```bash
+./scripts/install-desktop.sh --browser chromium              # pin a specific browser binary
+./scripts/install-desktop.sh --port 4000                     # launch on a custom port
+./scripts/install-desktop.sh --wm-class chrome-localhost__-Ariadeck # override StartupWMClass
+pnpm run uninstall:desktop                                   # remove launcher and icons
+```
+
+Clicking the Ariadeck desktop icon while the daemon is already running opens a new standalone window via a single-use bootstrap token without starting a duplicate daemon.
 
 Or run the hot-reload development servers directly with `pnpm`:
 
@@ -146,6 +171,11 @@ The `ariadeck-mcp` CLI supports two transport modes:
 | `ARIADECK_AUTH_TOKEN_FILE` | `${XDG_CONFIG_HOME:-~/.config}/ariadeck/auth-token` | User-private (`0600`) file storing the persistent access token (auto-generated if absent). |
 | `ARIADECK_NO_AUTH` | `false` | Set to `true` (or pass `--no-auth`) to disable loopback-only auth on `127.0.0.1` (forbidden with `--allow-remote`). |
 | `ARIADECK_CORS_ORIGINS` | _(loopback only)_ | Comma-separated extra allowed browser origins when accessing remotely (e.g. `http://192.168.1.10:5173`). |
+| `ARIADECK_BROWSER` | _(auto-detect Chromium → `xdg-open`)_ | Explicit browser command or path for `--open-app`. |
+| `ARIADECK_WM_CLASS` | `chrome-127.0.0.1__-Ariadeck` | Window class override (`--class`) for Chromium `--app` windows. |
+| `ARIADECK_BROWSER_PROFILE_DIR` | `${XDG_DATA_HOME:-~/.local/share}/ariadeck/browser-profile` | Isolated `0700` Chromium `--user-data-dir` used by `--open-app`. |
+| `ARIADECK_PID_FILE` | `${XDG_RUNTIME_DIR:-~/.local/share}/ariadeck/ariadeck.pid` | PID file path (`0600`) used by `--daemon` and `--quit`. |
+| `ARIADECK_LOG_FILE` | `${XDG_CACHE_HOME:-~/.cache}/ariadeck/ariadeck.log` | Log file path (`0600`) written by background `--daemon` instances. |
 | `ARIADECK_GDRIVE_ACCESS_TOKEN` | _(unset)_ | Optional Google Drive OAuth bearer token enabling remote sync under `Ariadeck/`. |
 
 #### Security, Multi-User Hosts & Remote Access
@@ -154,7 +184,7 @@ To protect your boards even on shared multi-user Linux hosts:
 
 - **Default XDG Private Storage**: By default, the SQLite database is stored in `${XDG_DATA_HOME:-~/.local/share}/ariadeck/ariadeck.db` (`0700` directory, `0600` DB/WAL/SHM files) and the persistent 256-bit access token is stored in `${XDG_CONFIG_HOME:-~/.config}/ariadeck/auth-token` (`0700` directory, `0600` file).
 - **Always-On Loopback Authentication**: `@ariadeck/mcp-server --http` binds strictly to `127.0.0.1` and enforces token authentication by default so other local users on the same machine cannot access your boards. Pass `--no-auth` only on trusted single-user setups when you explicitly want unauthenticated loopback access.
-- **Browser Sign-In**: Open the one-click `http://127.0.0.1:5173/#token=<token>` URL printed on startup (the frontend immediately strips `#token=` from the URL bar and exchanges it for an `HttpOnly; SameSite=Strict` session cookie), or paste/select `~/.config/ariadeck/auth-token` in the **Sign in to Ariadeck** screen.
+- **Browser Sign-In**: Auto-launched browser windows (`ariadeck` and `ariadeck --open-app`) authenticate using a single-use, 30-second in-memory bootstrap token (`/?bootstrap=<nonce>`) so the persistent access token is never exposed via `/proc/<pid>/cmdline`. Manual access via the printed one-click `http://127.0.0.1:5173/#token=<token>` URL (in foreground mode) or selecting `~/.config/ariadeck/auth-token` in the **Sign in to Ariadeck** screen remains fully supported.
 - **External HTTP MCP Clients**: Authenticate via `Authorization: Bearer <token>`.
 - **Android Sandbox**: `@ariadeck/android` runs local-first inside Android's per-app Linux UID sandbox (`/data/user/0/<appId>/`) without opening a local TCP server; future remote-server sync will store tokens in app-private / Android Keystore-backed storage.
 
