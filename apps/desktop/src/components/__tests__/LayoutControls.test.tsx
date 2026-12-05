@@ -86,6 +86,11 @@ describe('Layout, Pin, Undo/Redo, and Multi-Select Alignment UI', () => {
     expect(screen.getByRole('dialog', { name: 'Auto-Arrange Settings' })).toBeInTheDocument();
     expect(screen.getByText('2 pinned')).toBeInTheDocument();
 
+    // Sample line previews are rendered next to every relationType label
+    for (const rel of ['blocks', 'causes', 'relates_to', 'jump_back', 'custom']) {
+      expect(document.querySelector(`[data-sample-line="${rel}"]`)).not.toBeNull();
+    }
+
     fireEvent.click(screen.getByLabelText(/Grid Layout/i));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ gridMode: true })

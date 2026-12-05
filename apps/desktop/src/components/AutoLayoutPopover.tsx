@@ -25,6 +25,61 @@ const RELATION_LABELS: Record<RelationType, { label: string; hint: string }> = {
   custom: { label: 'Custom', hint: 'Custom flat-board relation' },
 };
 
+function LinkSampleLine({
+  relationType,
+  muted,
+}: {
+  relationType: RelationType;
+  muted: boolean;
+}) {
+  const strokeColor =
+    relationType === 'jump_back'
+      ? '#f59e0b'
+      : relationType === 'relates_to'
+        ? '#2dd4bf'
+        : '#818cf8';
+  const dashed = relationType === 'relates_to' || relationType === 'jump_back';
+
+  return (
+    <svg
+      width="48"
+      height="14"
+      viewBox="0 0 48 14"
+      aria-hidden="true"
+      data-sample-line={relationType}
+      className={`shrink-0 transition-opacity ${muted ? 'opacity-35' : 'opacity-100'}`}
+    >
+      {relationType === 'jump_back' ? (
+        <>
+          <path
+            d="M 44 4 C 37 12.5, 13 12.5, 6 5.5"
+            fill="none"
+            stroke={strokeColor}
+            strokeWidth="2"
+            strokeDasharray="5 3"
+            strokeLinecap="round"
+          />
+          <polygon points="3.5,3.5 9.8,4.3 6.2,9.3" fill={strokeColor} />
+        </>
+      ) : (
+        <>
+          <line
+            x1="2"
+            y1="7"
+            x2="39"
+            y2="7"
+            stroke={strokeColor}
+            strokeWidth="2"
+            strokeDasharray={dashed ? '5 3' : undefined}
+            strokeLinecap="round"
+          />
+          <polygon points="38,3.5 45,7 38,10.5" fill={strokeColor} />
+        </>
+      )}
+    </svg>
+  );
+}
+
 export function AutoLayoutPopover({
   open,
   boardType,
@@ -182,16 +237,19 @@ export function AutoLayoutPopover({
             const meta = RELATION_LABELS[rel];
             return (
               <div key={rel} className="space-y-0.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <label
-                    htmlFor={`layout-weight-${rel}`}
-                    title={meta.hint}
-                    className="font-medium text-slate-300"
-                  >
-                    {meta.label}
-                  </label>
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <label
+                      htmlFor={`layout-weight-${rel}`}
+                      title={meta.hint}
+                      className="shrink-0 font-medium text-slate-300"
+                    >
+                      {meta.label}
+                    </label>
+                    <LinkSampleLine relationType={rel} muted={weight === 0} />
+                  </div>
                   <span
-                    className={`font-mono text-[11px] ${
+                    className={`shrink-0 font-mono text-[11px] ${
                       weight === 0 ? 'text-slate-500' : 'text-indigo-300'
                     }`}
                   >
