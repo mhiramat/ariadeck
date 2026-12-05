@@ -1,4 +1,4 @@
-import { LayoutGrid, Plus, RotateCcw, Sparkles } from 'lucide-react';
+import { LayoutGrid, Plus, Redo2, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
 import type { BoardType, CardType, EdgeDirection } from '@ariadeck/core';
 
 interface CanvasQuickToolbarProps {
@@ -8,7 +8,13 @@ interface CanvasQuickToolbarProps {
   jumpBackMode: boolean;
   onToggleJumpBackMode: () => void;
   onCreateCard: (cardType: CardType) => void;
-  onAutoLayout: () => void;
+  onOpenAutoLayout: () => void;
+  layoutPopoverOpen: boolean;
+  gridModeActive: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   hasCards: boolean;
 }
 
@@ -32,7 +38,13 @@ export function CanvasQuickToolbar({
   jumpBackMode,
   onToggleJumpBackMode,
   onCreateCard,
-  onAutoLayout,
+  onOpenAutoLayout,
+  layoutPopoverOpen,
+  gridModeActive,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   hasCards,
 }: CanvasQuickToolbarProps) {
   return (
@@ -90,16 +102,46 @@ export function CanvasQuickToolbar({
         </button>
       )}
 
+      <div className="flex items-center gap-0.5 border-l border-slate-700 pl-2">
+        <button
+          type="button"
+          onClick={onUndo}
+          disabled={!canUndo}
+          aria-label="Undo layout change"
+          title="Undo position or layout change (Ctrl+Z)"
+          className="rounded-full p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
+        >
+          <Undo2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={!canRedo}
+          aria-label="Redo layout change"
+          title="Redo position or layout change (Ctrl+Shift+Z)"
+          className="rounded-full p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white disabled:opacity-35"
+        >
+          <Redo2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
       <button
         type="button"
-        onClick={onAutoLayout}
+        data-layout-trigger="true"
+        aria-expanded={layoutPopoverOpen}
+        aria-haspopup="dialog"
+        onClick={onOpenAutoLayout}
         disabled={!hasCards}
         title={
           boardType === 'flat'
-            ? 'Auto-arrange relationship map using force-directed layout'
-            : 'Automatically arrange cards left-to-right by dependency order'
+            ? 'Configure and apply force-directed auto-arrange'
+            : 'Configure and apply dependency auto-layout'
         }
-        className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600/90 px-3 py-1 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-40"
+        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold text-white transition disabled:opacity-40 ${
+          layoutPopoverOpen
+            ? 'bg-indigo-500 ring-2 ring-indigo-300/60'
+            : 'bg-indigo-600/90 hover:bg-indigo-500'
+        }`}
       >
         {boardType === 'flat' ? (
           <>
@@ -112,9 +154,15 @@ export function CanvasQuickToolbar({
             Auto-Layout
           </>
         )}
+        {gridModeActive && (
+          <span
+            className="h-1.5 w-1.5 rounded-full bg-sky-300"
+            title="Grid layout mode enabled"
+          />
+        )}
       </button>
-      <span className="hidden border-l border-slate-700 pl-2 text-[11px] text-slate-400 lg:inline">
-        Double-click canvas to add card
+      <span className="hidden border-l border-slate-700 pl-2 text-[11px] text-slate-400 xl:inline">
+        Shift+drag to multi-select
       </span>
     </div>
   );

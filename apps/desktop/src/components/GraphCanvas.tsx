@@ -15,11 +15,13 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useNodesState,
   useReactFlow,
   type Connection,
   type NodeMouseHandler,
   type OnNodeDrag,
+  type OnSelectionChangeParams,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import type {
@@ -30,7 +32,7 @@ import type {
   EdgeStyleVariant,
   RelationType,
 } from '@ariadeck/core';
-import { useBoardStore } from '../store/useBoardStore.ts';
+import { useBoardStore, type CardPositionSnapshot } from '../store/useBoardStore.ts';
 import {
   computeAutoGraphLayout,
   computeForceDirectedLayout,
@@ -38,12 +40,24 @@ import {
   type CardDimensions,
 } from '../utils/autoLayout.ts';
 import {
+  computeCardAlignment,
+  type CardAlignAction,
+} from '../utils/cardAlignment.ts';
+import {
+  loadBoardLayoutSettings,
+  resetBoardLayoutSettings,
+  saveBoardLayoutSettings,
+  type BoardLayoutSettings,
+} from '../utils/layoutSettings.ts';
+import {
   filterSupportedImageFiles,
   titleFromImageFilename,
 } from '../utils/imageFiles.ts';
 import { IdeaCardNode, type IdeaCardFlowNode } from './IdeaCardNode.tsx';
 import { DependencyEdge, type DependencyFlowEdge } from './DependencyEdge.tsx';
 import { CanvasQuickToolbar } from './CanvasQuickToolbar.tsx';
+import { AutoLayoutPopover } from './AutoLayoutPopover.tsx';
+import { MultiSelectAlignBar } from './MultiSelectAlignBar.tsx';
 
 const nodeTypes = {
   ideaCard: IdeaCardNode,
@@ -53,17 +67,48 @@ const edgeTypes = {
   dependency: DependencyEdge,
 };
 
+const SNAP_GRID_SIZE: [number, number] = [40, 40];
+
+const ALIGN_ACTION_LABELS: Record<CardAlignAction, string> = {
+  tidy_row: 'tidy horizontal row',
+  tidy_column: 'tidy vertical column',
+  align_left: 'align left',
+  align_center_x: 'align center horizontally',
+  align_right: 'align right',
+  align_top: 'align top',
+  align_middle_y: 'align middle vertically',
+  align_bottom: 'align bottom',
+  distribute_horizontal: 'distribute horizontally',
+  distribute_vertical: 'distribute vertically',
+};
+
+function sameIdSet(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setA = new Set(a);
+  for (const id of b) {
+    if (!setA.has(id)) return false;
+  }
+  return true;
+}
+
 function GraphCanvasInner() {
   const { screenToFlowPosition, fitView } = useReactFlow();
   const graph = useBoardStore((s) => s.graph);
+  const activeBoardId = useBoardStore((s) => s.activeBoardId);
   const selectedCardId = useBoardStore((s) => s.selectedCardId);
+  const selectedCardIds = useBoardStore((s) => s.selectedCardIds);
+  const positionHistoryByBoard = useBoardStore((s) => s.positionHistoryByBoard);
   const selectCard = useBoardStore((s) => s.selectCard);
+  const setSelectedCardIds = useBoardStore((s) => s.setSelectedCardIds);
   const openLightbox = useBoardStore((s) => s.openLightbox);
   const createCard = useBoardStore((s) => s.createCard);
   const createImageCard = useBoardStore((s) => s.createImageCard);
   const attachImageToCard = useBoardStore((s) => s.attachImageToCard);
   const updateCard = useBoardStore((s) => s.updateCard);
-  const updateCardPositions = useBoardStore((s) => s.updateCardPositions);
+  const commitPositionChanges = useBoardStore((s) => s.commitPositionChanges);
+  const undoPositionChange = useBoardStore((s) => s.undoPositionChange);
+  const redoPositionChange = useBoardStore((s) => s.redoPositionChange);
+  const togglePinCards = useBoardStore((s) => s.togglePinCards);
   const connectCards = useBoardStore((s) => s.connectCards);
   const updateEdge = useBoardStore((s) => s.updateEdge);
   const disconnectCards = useBoardStore((s) => s.disconnectCards);
@@ -73,16 +118,74 @@ function GraphCanvasInner() {
   const [flatEdgeDirection, setFlatEdgeDirection] = useState<EdgeDirection>('directed');
   const [jumpBackMode, setJumpBackMode] = useState(false);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [layoutPopoverOpen, setLayoutPopoverOpen] = useState(false);
+  const [layoutSettings, setLayoutSettings] = useState<BoardLayoutSettings>(() =>
+    loadBoardLayoutSettings(activeBoardId)
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const lastFittedBoardIdRef = useRef<string | null>(null);
+  const dragOriginRef = useRef<Map<string, CardPositionSnapshot>>(new Map());
+  const selectedCardIdsRef = useRef<string[]>(selectedCardIds);
+  selectedCardIdsRef.current = selectedCardIds;
 
   const boardType: BoardType = graph?.board.boardType ?? 'flow';
+
+  // Reload per-board layout settings whenever activeBoardId changes
+  useEffect(() => {
+    setLayoutSettings(loadBoardLayoutSettings(activeBoardId));
+    setLayoutPopoverOpen(false);
+  }, [activeBoardId]);
+
+  const handleChangeLayoutSettings = useCallback(
+    (next: BoardLayoutSettings) => {
+      setLayoutSettings(next);
+      saveBoardLayoutSettings(activeBoardId, next);
+    },
+    [activeBoardId]
+  );
+
+  const handleResetLayoutSettings = useCallback(() => {
+    const defaults = resetBoardLayoutSettings(activeBoardId);
+    setLayoutSettings(defaults);
+  }, [activeBoardId]);
+
+  const boardHistory = activeBoardId ? positionHistoryByBoard[activeBoardId] : undefined;
+  const canUndo = (boardHistory?.undo.length ?? 0) > 0;
+  const canRedo = (boardHistory?.redo.length ?? 0) > 0;
+
+  const pinnedCount = useMemo(
+    () => (graph?.cards.filter((c) => Boolean(c.isPinned)).length ?? 0),
+    [graph]
+  );
+
+  const selectedCardIdSet = useMemo(() => {
+    const set = new Set(selectedCardIds);
+    if (selectedCardId) set.add(selectedCardId);
+    return set;
+  }, [selectedCardIds, selectedCardId]);
+
+  const selectedCards = useMemo(() => {
+    if (!graph) return [];
+    return graph.cards.filter((c) => selectedCardIdSet.has(c.id));
+  }, [graph, selectedCardIdSet]);
+
+  const pinnedSelectedCount = useMemo(
+    () => selectedCards.filter((c) => Boolean(c.isPinned)).length,
+    [selectedCards]
+  );
 
   const handleRename = useCallback(
     (cardId: string, title: string) => {
       void updateCard(cardId, { title });
     },
     [updateCard]
+  );
+
+  const handleTogglePinCard = useCallback(
+    (cardId: string) => {
+      void togglePinCards([cardId]);
+    },
+    [togglePinCards]
   );
 
   const handleDropImagesOnCard = useCallback(
@@ -118,8 +221,21 @@ function GraphCanvasInner() {
     [disconnectCards]
   );
 
+  const collectMeasuredDimensions = useCallback((): Map<string, CardDimensions> => {
+    const measuredDimensions = new Map<string, CardDimensions>();
+    for (const node of nodes) {
+      if (node.measured?.width && node.measured?.height) {
+        measuredDimensions.set(node.id, {
+          width: node.measured.width,
+          height: node.measured.height,
+        });
+      }
+    }
+    return measuredDimensions;
+  }, [nodes]);
+
   // Sync React Flow nodes from domain graph while preserving measured dimensions
-  // so MiniMap and dragging work accurately.
+  // so MiniMap, multi-selection, pinning, and dragging work accurately.
   useEffect(() => {
     if (!graph) {
       setNodes([]);
@@ -151,12 +267,14 @@ function GraphCanvasInner() {
           id: card.id,
           type: 'ideaCard' as const,
           position: { x: card.posX, y: card.posY },
-          selected: card.id === selectedCardId,
+          selected: selectedCardIdSet.has(card.id),
+          draggable: !card.isPinned,
           data: {
             card,
             attachmentCount: attachmentCounts.get(card.id) ?? 0,
             imageAttachments: imagesByCard.get(card.id) ?? [],
             onRename: handleRename,
+            onTogglePin: handleTogglePinCard,
             onOpenLightbox: openLightbox,
             onDropImageFiles: handleDropImagesOnCard,
           },
@@ -174,8 +292,9 @@ function GraphCanvasInner() {
     }
   }, [
     graph,
-    selectedCardId,
+    selectedCardIdSet,
     handleRename,
+    handleTogglePinCard,
     openLightbox,
     handleDropImagesOnCard,
     setNodes,
@@ -270,21 +389,87 @@ function GraphCanvasInner() {
     [boardType, flatEdgeDirection, jumpBackMode, connectCards]
   );
 
-  const onNodeDragStop: OnNodeDrag<IdeaCardFlowNode> = useCallback(
-    (_event, node) => {
-      void updateCard(node.id, {
-        posX: Math.round(node.position.x),
-        posY: Math.round(node.position.y),
-      });
+  const onNodeDragStart: OnNodeDrag<IdeaCardFlowNode> = useCallback(
+    (_event, node, draggedNodes) => {
+      if (!graph) return;
+      const targets = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+      const cardById = new Map(graph.cards.map((c) => [c.id, c]));
+      const origins = new Map<string, CardPositionSnapshot>();
+      for (const n of targets) {
+        const card = cardById.get(n.id);
+        if (card) {
+          origins.set(n.id, {
+            cardId: card.id,
+            posX: Math.round(card.posX),
+            posY: Math.round(card.posY),
+          });
+        }
+      }
+      dragOriginRef.current = origins;
     },
-    [updateCard]
+    [graph]
+  );
+
+  const onNodeDragStop: OnNodeDrag<IdeaCardFlowNode> = useCallback(
+    (_event, node, draggedNodes) => {
+      if (!graph) return;
+      const targets = draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+      const cardById = new Map(graph.cards.map((c) => [c.id, c]));
+      const nextPositions: CardPositionSnapshot[] = [];
+      const beforePositions: CardPositionSnapshot[] = [];
+
+      for (const n of targets) {
+        const card = cardById.get(n.id);
+        if (!card || card.isPinned) continue;
+        nextPositions.push({
+          cardId: n.id,
+          posX: Math.round(n.position.x),
+          posY: Math.round(n.position.y),
+        });
+        const origin = dragOriginRef.current.get(n.id);
+        if (origin) {
+          beforePositions.push(origin);
+        }
+      }
+      dragOriginRef.current.clear();
+
+      if (nextPositions.length > 0) {
+        void commitPositionChanges(nextPositions, {
+          label:
+            nextPositions.length > 1
+              ? `move ${nextPositions.length} cards`
+              : 'card move',
+          beforePositions,
+        });
+      }
+    },
+    [graph, commitPositionChanges]
   );
 
   const onNodeClick: NodeMouseHandler<IdeaCardFlowNode> = useCallback(
-    (_event, node) => {
+    (event, node) => {
+      if (event.shiftKey) {
+        const current = selectedCardIdsRef.current;
+        if (current.includes(node.id)) {
+          setSelectedCardIds(current.filter((id) => id !== node.id));
+        } else {
+          setSelectedCardIds([...current, node.id]);
+        }
+        return;
+      }
       selectCard(node.id);
     },
-    [selectCard]
+    [selectCard, setSelectedCardIds]
+  );
+
+  const handleSelectionChange = useCallback(
+    ({ nodes: selectedNodes }: OnSelectionChangeParams) => {
+      const nextIds = selectedNodes.map((n) => n.id);
+      if (!sameIdSet(nextIds, selectedCardIdsRef.current)) {
+        setSelectedCardIds(nextIds);
+      }
+    },
+    [setSelectedCardIds]
   );
 
   const handlePaneDoubleClick = useCallback(
@@ -292,7 +477,7 @@ function GraphCanvasInner() {
       const target = event.target as HTMLElement;
       if (
         target.closest(
-          '.react-flow__node, .react-flow__edge, .react-flow__controls, .react-flow__minimap, .react-flow__panel, button, input, textarea'
+          '.react-flow__node, .react-flow__edge, .react-flow__controls, .react-flow__minimap, .react-flow__panel, button, input, textarea, [role="dialog"], [role="toolbar"]'
         )
       ) {
         return;
@@ -321,21 +506,17 @@ function GraphCanvasInner() {
     [createCard]
   );
 
-  const handleAutoLayout = useCallback(async () => {
+  const handleApplyAutoLayout = useCallback(async () => {
     if (!graph || graph.cards.length === 0) return;
-    const measuredDimensions = new Map<string, CardDimensions>();
-    for (const node of nodes) {
-      if (node.measured?.width && node.measured?.height) {
-        measuredDimensions.set(node.id, {
-          width: node.measured.width,
-          height: node.measured.height,
-        });
-      }
-    }
+    const measuredDimensions = collectMeasuredDimensions();
+    const layoutOpts = {
+      edgeWeights: layoutSettings.edgeWeights,
+      gridMode: layoutSettings.gridMode,
+    };
     const positions =
       boardType === 'flat'
-        ? computeForceDirectedLayout(graph.cards, graph.edges, measuredDimensions)
-        : computeAutoGraphLayout(graph.cards, graph.edges, measuredDimensions);
+        ? computeForceDirectedLayout(graph.cards, graph.edges, measuredDimensions, layoutOpts)
+        : computeAutoGraphLayout(graph.cards, graph.edges, measuredDimensions, layoutOpts);
     const posMap = new Map(positions.map((p) => [p.cardId, p]));
 
     setNodes((prev) =>
@@ -345,18 +526,98 @@ function GraphCanvasInner() {
       })
     );
 
-    await updateCardPositions(positions);
+    const changed = await commitPositionChanges(positions, {
+      label: boardType === 'flat' ? 'auto-arrange' : 'auto-layout',
+    });
 
+    setLayoutPopoverOpen(false);
     requestAnimationFrame(() => {
       void fitView({ padding: 0.15, duration: 300 });
     });
-    pushToast(
-      'success',
-      boardType === 'flat'
-        ? 'Relationship map arranged with force-directed layout.'
-        : 'Graph layout arranged by dependency order.'
-    );
-  }, [graph, boardType, nodes, setNodes, updateCardPositions, fitView, pushToast]);
+
+    if (changed) {
+      const suffix = layoutSettings.gridMode ? ' (grid mode)' : '';
+      pushToast(
+        'success',
+        boardType === 'flat'
+          ? `Relationship map arranged with force-directed layout${suffix}.`
+          : `Graph layout arranged by dependency order${suffix}.`
+      );
+    } else {
+      pushToast('info', 'No movable cards changed position.');
+    }
+  }, [
+    graph,
+    boardType,
+    layoutSettings,
+    collectMeasuredDimensions,
+    setNodes,
+    commitPositionChanges,
+    fitView,
+    pushToast,
+  ]);
+
+  const handleAlignSelected = useCallback(
+    async (action: CardAlignAction) => {
+      if (!graph || selectedCards.length < 2) return;
+      const measuredDimensions = collectMeasuredDimensions();
+      const positions = computeCardAlignment(selectedCards, action, measuredDimensions, {
+        gridMode: layoutSettings.gridMode,
+      });
+      const posMap = new Map(positions.map((p) => [p.cardId, p]));
+
+      setNodes((prev) =>
+        prev.map((node) => {
+          const next = posMap.get(node.id);
+          return next ? { ...node, position: { x: next.posX, y: next.posY } } : node;
+        })
+      );
+
+      const changed = await commitPositionChanges(positions, {
+        label: ALIGN_ACTION_LABELS[action],
+      });
+      if (changed) {
+        pushToast('success', `Applied ${ALIGN_ACTION_LABELS[action]}.`);
+      }
+    },
+    [
+      graph,
+      selectedCards,
+      layoutSettings.gridMode,
+      collectMeasuredDimensions,
+      setNodes,
+      commitPositionChanges,
+      pushToast,
+    ]
+  );
+
+  // Keyboard shortcuts for position Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Shift+Z / Ctrl+Y)
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        void undoPositionChange();
+      } else if ((key === 'z' && event.shiftKey) || (key === 'y' && !event.shiftKey)) {
+        event.preventDefault();
+        void redoPositionChange();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [undoPositionChange, redoPositionChange]);
 
   // Clipboard paste (Ctrl/Cmd + V) for JPEG/PNG images
   useEffect(() => {
@@ -477,6 +738,20 @@ function GraphCanvasInner() {
           </div>
         </div>
       )}
+
+      <MultiSelectAlignBar
+        selectedCount={selectedCards.length}
+        pinnedSelectedCount={pinnedSelectedCount}
+        allSelectedPinned={
+          selectedCards.length > 0 && pinnedSelectedCount === selectedCards.length
+        }
+        onAlign={(action) => void handleAlignSelected(action)}
+        onTogglePinSelected={() =>
+          void togglePinCards(selectedCards.map((c) => c.id))
+        }
+        onClearSelection={() => selectCard(null)}
+      />
+
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -484,9 +759,21 @@ function GraphCanvasInner() {
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onConnect={onConnect}
+        onNodeDragStart={onNodeDragStart}
         onNodeDragStop={onNodeDragStop}
         onNodeClick={onNodeClick}
-        onPaneClick={() => selectCard(null)}
+        onSelectionChange={handleSelectionChange}
+        onPaneClick={() => {
+          selectCard(null);
+          setLayoutPopoverOpen(false);
+        }}
+        panOnDrag
+        selectionOnDrag={false}
+        selectionKeyCode="Shift"
+        multiSelectionKeyCode="Shift"
+        selectionMode={SelectionMode.Partial}
+        snapToGrid={layoutSettings.snapDragToGrid}
+        snapGrid={SNAP_GRID_SIZE}
         connectionMode={ConnectionMode.Loose}
         zoomOnDoubleClick={false}
         minZoom={0.1}
@@ -495,7 +782,10 @@ function GraphCanvasInner() {
         fitViewOptions={{ padding: 0.18 }}
         colorMode="dark"
       >
-        <Background color="#334155" gap={24} />
+        <Background
+          color={layoutSettings.snapDragToGrid ? '#475569' : '#334155'}
+          gap={layoutSettings.snapDragToGrid ? SNAP_GRID_SIZE[0] : 24}
+        />
         <Controls />
         <MiniMap
           pannable
@@ -511,6 +801,17 @@ function GraphCanvasInner() {
         />
       </ReactFlow>
 
+      <AutoLayoutPopover
+        open={layoutPopoverOpen}
+        boardType={boardType}
+        pinnedCount={pinnedCount}
+        settings={layoutSettings}
+        onChangeSettings={handleChangeLayoutSettings}
+        onResetSettings={handleResetLayoutSettings}
+        onApply={() => void handleApplyAutoLayout()}
+        onClose={() => setLayoutPopoverOpen(false)}
+      />
+
       <CanvasQuickToolbar
         boardType={boardType}
         flatEdgeDirection={flatEdgeDirection}
@@ -518,7 +819,13 @@ function GraphCanvasInner() {
         jumpBackMode={jumpBackMode}
         onToggleJumpBackMode={() => setJumpBackMode((prev) => !prev)}
         onCreateCard={handleQuickCreate}
-        onAutoLayout={() => void handleAutoLayout()}
+        onOpenAutoLayout={() => setLayoutPopoverOpen((prev) => !prev)}
+        layoutPopoverOpen={layoutPopoverOpen}
+        gridModeActive={layoutSettings.gridMode || layoutSettings.snapDragToGrid}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={() => void undoPositionChange()}
+        onRedo={() => void redoPositionChange()}
         hasCards={(graph?.cards.length ?? 0) > 0}
       />
     </div>

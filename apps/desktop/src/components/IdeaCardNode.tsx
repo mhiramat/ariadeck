@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, type DragEvent, type KeyboardEvent } from 'react';
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, Maximize2, Paperclip } from 'lucide-react';
+import { Image as ImageIcon, Maximize2, Paperclip, Pin } from 'lucide-react';
 import type { Card, CardAttachment, CardDisplayMode, CardStatus, CardType } from '@ariadeck/core';
 import { buildMediaThumbUrl } from '../api/client.ts';
 import { filterSupportedImageFiles } from '../utils/imageFiles.ts';
@@ -11,6 +11,7 @@ export interface IdeaCardNodeData extends Record<string, unknown> {
   attachmentCount: number;
   imageAttachments?: CardAttachment[];
   onRename: (cardId: string, title: string) => void;
+  onTogglePin?: (cardId: string) => void;
   onOpenLightbox?: (cardId: string, attachmentId: string) => void;
   onDropImageFiles?: (cardId: string, files: File[]) => void;
 }
@@ -53,6 +54,7 @@ export function IdeaCardNode({ data, selected }: NodeProps<IdeaCardFlowNode>) {
     attachmentCount,
     imageAttachments = [],
     onRename,
+    onTogglePin,
     onOpenLightbox,
     onDropImageFiles,
   } = data;
@@ -131,13 +133,40 @@ export function IdeaCardNode({ data, selected }: NodeProps<IdeaCardFlowNode>) {
     }
   };
 
+  const isPinned = Boolean(card.isPinned);
+
   const containerClass = `w-64 rounded-xl border bg-slate-900/95 shadow-lg transition-all ${
     isDragTarget
       ? 'border-sky-400 ring-2 ring-sky-400/60'
       : selected
         ? 'border-indigo-400 ring-2 ring-indigo-500/40'
-        : `${typeStyle.border} hover:border-slate-500`
+        : isPinned
+          ? 'border-amber-400/75 ring-1 ring-amber-400/30 hover:border-amber-300'
+          : `${typeStyle.border} hover:border-slate-500`
   }`;
+
+  const pinButton = onTogglePin ? (
+    <button
+      type="button"
+      aria-label={isPinned ? `Unpin ${card.title}` : `Pin ${card.title}`}
+      aria-pressed={isPinned}
+      title={isPinned ? 'Unpin card position' : 'Pin card position (lock drag & layout)'}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onTogglePin(card.id);
+      }}
+      className={`nodrag rounded p-0.5 transition ${
+        isPinned
+          ? 'bg-amber-500/20 text-amber-300 opacity-100 hover:bg-amber-500/30'
+          : selected
+            ? 'text-slate-400 opacity-100 hover:bg-slate-800 hover:text-amber-300'
+            : 'text-slate-500 opacity-0 hover:bg-slate-800 hover:text-amber-300 group-hover:opacity-100 focus:opacity-100'
+      }`}
+    >
+      <Pin className="h-3 w-3" />
+    </button>
+  ) : null;
 
   const handles = (
     <>
@@ -199,6 +228,11 @@ export function IdeaCardNode({ data, selected }: NodeProps<IdeaCardFlowNode>) {
           />
 
           <div className="absolute right-2 top-2 flex items-center gap-1">
+            {pinButton && (
+              <div className="rounded-md bg-slate-950/80 p-0.5 backdrop-blur-sm">
+                {pinButton}
+              </div>
+            )}
             {imageAttachments.length > 1 && (
               <span className="inline-flex items-center gap-1 rounded-md bg-slate-950/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-200 backdrop-blur-sm">
                 <ImageIcon className="h-3 w-3 text-sky-300" />
@@ -261,10 +295,11 @@ export function IdeaCardNode({ data, selected }: NodeProps<IdeaCardFlowNode>) {
   return (
     <div
       data-display-mode={effectiveMode}
+      data-pinned={isPinned ? 'true' : 'false'}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`overflow-hidden ${containerClass}`}
+      className={`group overflow-hidden ${containerClass}`}
     >
       {handles}
 
@@ -316,6 +351,7 @@ export function IdeaCardNode({ data, selected }: NodeProps<IdeaCardFlowNode>) {
           </span>
 
           <div className="flex items-center gap-1.5">
+            {pinButton}
             {imageAttachments.length > 0 ? (
               <span
                 className="inline-flex items-center gap-0.5 text-[11px] text-sky-300"

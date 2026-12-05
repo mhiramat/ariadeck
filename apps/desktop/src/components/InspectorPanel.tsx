@@ -19,6 +19,8 @@ import {
   ArrowUp,
   ArrowDown,
   Maximize2,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import type { CardDisplayMode, CardStatus, CardType } from '@ariadeck/core';
 import { buildMediaThumbUrl } from '../api/client.ts';
@@ -283,6 +285,39 @@ export function InspectorPanel() {
               Image Only (Full Bleed)
             </option>
           </select>
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-3 py-2">
+          <div>
+            <div className="text-xs font-medium text-slate-200">Pin Position</div>
+            <div className="text-[11px] text-slate-400">
+              Lock against manual drag, alignment, and auto-layout
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-pressed={Boolean(selectedCard.isPinned)}
+            onClick={() =>
+              void updateCard(selectedCard.id, { isPinned: !selectedCard.isPinned })
+            }
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+              selectedCard.isPinned
+                ? 'border-amber-400/70 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-amber-500/60 hover:text-amber-200'
+            }`}
+          >
+            {selectedCard.isPinned ? (
+              <>
+                <PinOff className="h-3.5 w-3.5" />
+                Pinned
+              </>
+            ) : (
+              <>
+                <Pin className="h-3.5 w-3.5" />
+                Pin
+              </>
+            )}
+          </button>
         </div>
 
         <div>
