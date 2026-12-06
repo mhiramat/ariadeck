@@ -124,4 +124,17 @@ describe('SVG Snapshot Export', () => {
     expect(result.height).toBeGreaterThan(200);
     expect(result.svg).toContain('Empty board');
   });
+
+  it('wraps long edge labels across multiple lines at 80% of card width', async () => {
+    const board = await service.createBoard({ title: 'Long Edge Label' });
+    const c1 = await service.createCard({ boardId: board.id, title: 'Source', posX: 80, posY: 80 });
+    const c2 = await service.createCard({ boardId: board.id, title: 'Target', posX: 480, posY: 80 });
+    await service.connectCards(board.id, c1.id, c2.id, 'blocks', {
+      label: 'Requires thorough architecture review and approval before deployment proceeds',
+    });
+
+    const result = await service.exportBoardToSvg(board.id);
+    expect(result.svg).toContain('<tspan ');
+    expect(result.svg).toContain('dy="13"');
+  });
 });

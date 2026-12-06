@@ -16,7 +16,11 @@ vi.mock('@xyflow/react', async () => {
   };
 });
 
-import { DependencyEdge, type DependencyFlowEdge } from '../DependencyEdge.tsx';
+import {
+  DependencyEdge,
+  EDGE_LABEL_MAX_WIDTH_PX,
+  type DependencyFlowEdge,
+} from '../DependencyEdge.tsx';
 import type { EdgeProps } from '@xyflow/react';
 
 describe('DependencyEdge inline label editing', () => {
@@ -90,5 +94,41 @@ describe('DependencyEdge inline label editing', () => {
 
     expect(screen.queryByRole('button', { name: 'Edit edge blocks' })).not.toBeInTheDocument();
     mockZoom = 1;
+  });
+
+  it('caps edge label pill width to 80% of card width and enables multiline wrapping', () => {
+    const longLabel =
+      'This is a very long edge description that exceeds eighty percent of the card width';
+    const props: EdgeProps<DependencyFlowEdge> = {
+      id: 'edge-long',
+      source: 'c1',
+      target: 'c2',
+      sourceX: 0,
+      sourceY: 0,
+      targetX: 300,
+      targetY: 0,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      data: {
+        relationType: 'relates_to',
+        label: longLabel,
+        onDelete: vi.fn(),
+      },
+    };
+
+    render(
+      <div>
+        <DependencyEdge {...props} />
+      </div>
+    );
+
+    const pill = screen.getByTestId('edge-label-pill');
+    expect(EDGE_LABEL_MAX_WIDTH_PX).toBe(205);
+    expect(pill).toHaveStyle({ maxWidth: '205px' });
+    const labelButton = screen.getByRole('button', {
+      name: `Edit edge ${longLabel} (relates_to)`,
+    });
+    expect(labelButton.className).toContain('whitespace-normal');
+    expect(labelButton.className).toContain('break-words');
   });
 });

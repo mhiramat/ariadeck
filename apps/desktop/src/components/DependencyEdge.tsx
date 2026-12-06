@@ -37,6 +37,10 @@ export interface DependencyEdgeData extends Record<string, unknown> {
 
 export type DependencyFlowEdge = Edge<DependencyEdgeData, 'dependency'>;
 
+/** Standard desktop card width (`w-64` = 256px) and 80% max edge label width (205px). */
+export const CARD_WIDTH_PX = 256;
+export const EDGE_LABEL_MAX_WIDTH_PX = Math.round(CARD_WIDTH_PX * 0.8);
+
 function buildJumpBackArcPath(
   sourceX: number,
   sourceY: number,
@@ -270,21 +274,23 @@ export function DependencyEdge({
             </form>
           ) : (
             <div
-              className={`group flex items-center gap-1 rounded-full border bg-slate-900/95 px-2 py-0.5 text-[10px] font-medium shadow hover:border-indigo-400 ${
+              data-testid="edge-label-pill"
+              style={{ maxWidth: `${EDGE_LABEL_MAX_WIDTH_PX}px` }}
+              className={`group flex items-center gap-1 rounded-xl border bg-slate-900/95 px-2 py-0.5 text-[10px] font-medium shadow hover:border-indigo-400 ${
                 currentRelation === 'jump_back'
                   ? 'border-amber-500/50 text-amber-200'
                   : 'border-slate-700 text-slate-300'
               }`}
             >
               {currentRelation === 'jump_back' && (
-                <RotateCcw className="h-2.5 w-2.5 text-amber-400" />
+                <RotateCcw className="h-2.5 w-2.5 shrink-0 text-amber-400" />
               )}
               <button
                 type="button"
                 onClick={() => setEditing(true)}
                 aria-label={`Edit edge ${displayLabel}`}
                 title="Click to edit relation type or label"
-                className={`cursor-pointer ${
+                className={`min-w-0 cursor-pointer whitespace-normal break-words text-center leading-snug [overflow-wrap:anywhere] ${
                   isConflicted
                     ? 'text-rose-400'
                     : currentRelation === 'jump_back'
@@ -302,7 +308,7 @@ export function DependencyEdge({
                 }}
                 aria-label="Delete dependency edge"
                 title="Delete edge"
-                className="rounded-full p-0.5 text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
+                className="shrink-0 rounded-full p-0.5 text-slate-500 transition hover:bg-rose-500/20 hover:text-rose-300"
               >
                 <X className="h-2.5 w-2.5" />
               </button>

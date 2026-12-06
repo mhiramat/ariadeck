@@ -901,19 +901,42 @@ export function renderBoardGraphToSvg(
     contentLayers.push(...rendered.body);
   });
 
-  // Layer 4: Edge label pills (rendered above curves for readability)
+  // Layer 4: Edge label pills (rendered above curves for readability; wrap at 80% card width)
   if (includeEdgeLabels && renderedEdges.length > 0) {
     contentLayers.push('  <!-- Edge Labels -->');
+    const maxPillW = Math.round(CARD_WIDTH * 0.8);
+    const pillPadX = 14;
+    const maxTextW = maxPillW - pillPadX;
+    const lineHeight = 13;
     for (const item of renderedEdges) {
-      const labelText = truncateLine(item.label, 140, 10);
-      const pillW = Math.max(36, Math.ceil(estimateTextWidth(labelText, 10) + 14));
-      const pillH = 20;
+      const wrapped = wrapText(item.label, maxTextW, 10, 4);
+      const lines = wrapped.length > 0 ? wrapped : [item.label];
+      const maxLineW = Math.max(...lines.map((line) => estimateTextWidth(line, 10)));
+      const pillW = Math.min(maxPillW, Math.max(36, Math.ceil(maxLineW + pillPadX)));
+      const pillH = Math.max(20, lines.length * lineHeight + 7);
       const px = item.routed.labelX - pillW / 2;
       const py = item.routed.labelY - pillH / 2;
+      const firstLineY = item.routed.labelY - ((lines.length - 1) * lineHeight) / 2 + 3.5;
+
       contentLayers.push(
-        `    <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pillW}" height="${pillH}" rx="10" fill="${palette.edgeLabelBg}" stroke="${escapeXml(item.color)}" stroke-opacity="0.7" stroke-width="1" />`,
-        `    <text x="${item.routed.labelX.toFixed(1)}" y="${(item.routed.labelY + 3.5).toFixed(1)}" text-anchor="middle" fill="${palette.edgeLabelText}" font-family="${FONT_STACK}" font-size="10" font-weight="500">${escapeXml(labelText)}</text>`
+        `    <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pillW}" height="${pillH}" rx="10" fill="${palette.edgeLabelBg}" stroke="${escapeXml(item.color)}" stroke-opacity="0.7" stroke-width="1" />`
       );
+      if (lines.length === 1) {
+        contentLayers.push(
+          `    <text x="${item.routed.labelX.toFixed(1)}" y="${firstLineY.toFixed(1)}" text-anchor="middle" fill="${palette.edgeLabelText}" font-family="${FONT_STACK}" font-size="10" font-weight="500">${escapeXml(lines[0]!)}</text>`
+        );
+      } else {
+        const tspans = lines
+          .map((line, idx) =>
+            idx === 0
+              ? `<tspan x="${item.routed.labelX.toFixed(1)}" y="${firstLineY.toFixed(1)}">${escapeXml(line)}</tspan>`
+              : `<tspan x="${item.routed.labelX.toFixed(1)}" dy="${lineHeight}">${escapeXml(line)}</tspan>`
+          )
+          .join('');
+        contentLayers.push(
+          `    <text text-anchor="middle" fill="${palette.edgeLabelText}" font-family="${FONT_STACK}" font-size="10" font-weight="500">${tspans}</text>`
+        );
+      }
     }
   }
 
