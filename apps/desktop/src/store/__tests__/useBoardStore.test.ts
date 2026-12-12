@@ -376,4 +376,82 @@ describe('useBoardStore', () => {
     await store.getState().togglePinCards(['c1', 'c2']);
     expect(store.getState().graph?.cards.every((c) => !c.isPinned)).toBe(true);
   });
+
+  it('imports Mermaid diagrams via importMermaid in create and append modes', async () => {
+    const existingBoard = makeBoard('board-1');
+    const createdBoard = makeBoard('board-mmd');
+    createdBoard.title = 'Mermaid Flow';
+
+    const existingGraph: BoardGraph = {
+      board: existingBoard,
+      cards: [makeCard('c1', 'Existing')],
+      edges: [],
+      attachments: [],
+    };
+    const createdGraph: BoardGraph = {
+      board: createdBoard,
+      cards: [makeCard('m1', 'Step 1'), makeCard('m2', 'Step 2')],
+      edges: [],
+      attachments: [],
+    };
+    const appendedGraph: BoardGraph = {
+      board: existingBoard,
+      cards: [makeCard('c1', 'Existing'), makeCard('a1', 'Appended')],
+      edges: [],
+      attachments: [],
+    };
+
+    const importBoardMermaid = vi
+      .fn()
+      .mockResolvedValueOnce({
+        graph: createdGraph,
+        importedCardIds: ['m1', 'm2'],
+        importedEdgeIds: [],
+        warnings: ['Converted cyclic edge'],
+        boardType: 'flow',
+        direction: 'LR',
+        mode: 'create',
+      })
+      .mockResolvedValueOnce({
+        graph: appendedGraph,
+        importedCardIds: ['a1'],
+        importedEdgeIds: [],
+        warnings: [],
+        boardType: 'flow',
+        direction: 'TD',
+        mode: 'append',
+      });
+
+    const api = {
+      listBoards: vi.fn().mockResolvedValue([existingBoard, createdBoard]),
+      getBoardGraph: vi.fn().mockImplementation((id: string) =>
+        Promise.resolve(id === 'board-mmd' ? createdGraph : appendedGraph)
+      ),
+      importBoardMermaid,
+    } as unknown as AriadeckApiClient;
+
+    const store = createBoardStore(api);
+    store.setState({
+      boards: [existingBoard],
+      activeBoardId: existingBoard.id,
+      graph: existingGraph,
+      importMermaidModalOpen: true,
+    });
+
+    const createdRes = await store.getState().importMermaid('flowchart LR\n  A --> B', {
+      title: 'Mermaid Flow',
+    });
+    expect(createdRes?.mode).toBe('create');
+    expect(store.getState().activeBoardId).toBe('board-mmd');
+    expect(store.getState().importMermaidModalOpen).toBe(false);
+    expect(store.getState().toasts.at(-1)?.message).toContain('1 warning');
+
+    const appendedRes = await store.getState().importMermaid('flowchart TD\n  C[Appended]', {
+      targetBoardId: existingBoard.id,
+    });
+    expect(appendedRes?.mode).toBe('append');
+    expect(store.getState().activeBoardId).toBe(existingBoard.id);
+    expect(store.getState().graph?.cards).toHaveLength(2);
+    expect(store.getState().toasts.at(-1)?.message).toContain('Appended 1 cards');
+  });
 });

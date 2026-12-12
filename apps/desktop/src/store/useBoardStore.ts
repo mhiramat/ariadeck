@@ -21,6 +21,8 @@ import type {
   MarkdownExportResult,
   MermaidExportOptions,
   MermaidExportResult,
+  MermaidImportOptions,
+  MermaidImportResult,
   RelationType,
   SplitSubCardInput,
   SvgExportResult,
@@ -78,6 +80,7 @@ export interface BoardStoreState {
   boardListOpen: boolean;
   conflictModalOpen: boolean;
   exportModalOpen: boolean;
+  importMermaidModalOpen: boolean;
   conflicts: ConflictRecord[];
   syncConfigured: boolean;
   syncing: boolean;
@@ -219,6 +222,7 @@ export interface BoardStoreState {
   moveCardToTimelineStep: (cardId: string, step: number) => Promise<void>;
   setConflictModalOpen: (open: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
+  setImportMermaidModalOpen: (open: boolean) => void;
   triggerSync: () => Promise<void>;
   resolveConflict: (conflictId: string, action: ConflictResolutionAction) => Promise<void>;
   fetchExportMarkdown: (options?: MarkdownExportApiOptions) => Promise<MarkdownExportResult | null>;
@@ -233,6 +237,10 @@ export interface BoardStoreState {
   exportPng: (options?: PngExportApiOptions) => Promise<PngExportApiResult | null>;
   exportJson: () => Promise<JsonExportResult | null>;
   importJson: (jsonText: string) => Promise<BoardGraph | null>;
+  importMermaid: (
+    mermaidText: string,
+    options?: MermaidImportOptions
+  ) => Promise<MermaidImportResult | null>;
 
   startEventStream: () => () => void;
   pushToast: (kind: ToastNotification['kind'], message: string) => void;
@@ -299,6 +307,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     boardListOpen: false,
     conflictModalOpen: false,
     exportModalOpen: false,
+    importMermaidModalOpen: false,
     conflicts: [],
     syncConfigured: false,
     syncing: false,
@@ -1035,6 +1044,7 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
 
     setConflictModalOpen: (open) => set({ conflictModalOpen: open }),
     setExportModalOpen: (open) => set({ exportModalOpen: open }),
+    setImportMermaidModalOpen: (open) => set({ importMermaidModalOpen: open }),
 
     triggerSync: async () => {
       const boardId = get().activeBoardId;
@@ -1253,6 +1263,46 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
         get().pushToast(
           'error',
           error instanceof Error ? error.message : 'Failed to import board JSON.'
+        );
+        return null;
+      }
+    },
+
+    importMermaid: async (mermaidText, options = {}) => {
+      const switchId = ++boardSwitchSeq;
+      try {
+        const result = await api.importBoardMermaid(mermaidText, options);
+        const targetId = result.graph.board.id;
+        const [boards, freshGraph] = await Promise.all([
+          api.listBoards(),
+          api.getBoardGraph(targetId).catch(() => result.graph),
+        ]);
+        if (switchId !== boardSwitchSeq) {
+          set({ boards });
+          return { ...result, graph: freshGraph };
+        }
+        set({
+          boards,
+          activeBoardId: freshGraph.board.id,
+          graph: freshGraph,
+          selectedCardId: null,
+          selectedCardIds: [],
+          importMermaidModalOpen: false,
+        });
+        const warnSuffix =
+          result.warnings.length > 0
+            ? ` (${result.warnings.length} warning${result.warnings.length === 1 ? '' : 's'})`
+            : '';
+        const message =
+          result.mode === 'append'
+            ? `Appended ${result.importedCardIds.length} cards and ${result.importedEdgeIds.length} edges to "${freshGraph.board.title}"${warnSuffix}.`
+            : `Imported "${freshGraph.board.title}" (${result.importedCardIds.length} cards, ${result.importedEdgeIds.length} edges)${warnSuffix}.`;
+        get().pushToast('success', message);
+        return { ...result, graph: freshGraph };
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to import Mermaid diagram.'
         );
         return null;
       }

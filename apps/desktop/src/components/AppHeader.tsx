@@ -37,6 +37,7 @@ export function AppHeader() {
   const toggleBoardList = useBoardStore((s) => s.toggleBoardList);
   const setConflictModalOpen = useBoardStore((s) => s.setConflictModalOpen);
   const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
+  const setImportMermaidModalOpen = useBoardStore((s) => s.setImportMermaidModalOpen);
   const triggerSync = useBoardStore((s) => s.triggerSync);
   const exportJson = useBoardStore((s) => s.exportJson);
   const importJson = useBoardStore((s) => s.importJson);
@@ -210,6 +211,19 @@ export function AppHeader() {
               >
                 <Upload className="h-3.5 w-3.5 text-violet-400" />
                 Load...
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setImportMermaidModalOpen(true);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white"
+              >
+                <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                Import Mermaid...
               </button>
 
               <div className="my-1 h-px bg-slate-800" />

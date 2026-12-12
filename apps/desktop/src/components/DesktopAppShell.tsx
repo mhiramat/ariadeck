@@ -8,6 +8,7 @@ import { ConflictResolverModal } from './ConflictResolverModal.tsx';
 import { ExportBoardModal } from './ExportBoardModal.tsx';
 import { GraphCanvas } from './GraphCanvas.tsx';
 import { ImageLightboxModal } from './ImageLightboxModal.tsx';
+import { ImportMermaidModal } from './ImportMermaidModal.tsx';
 import { InspectorPanel } from './InspectorPanel.tsx';
 import { TimelineView } from './TimelineView.tsx';
 
@@ -72,6 +73,8 @@ export function DesktopAppShell() {
   const closeLightbox = useBoardStore((s) => s.closeLightbox);
   const exportModalOpen = useBoardStore((s) => s.exportModalOpen);
   const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
+  const importMermaidModalOpen = useBoardStore((s) => s.importMermaidModalOpen);
+  const setImportMermaidModalOpen = useBoardStore((s) => s.setImportMermaidModalOpen);
 
   useEffect(() => {
     void initialize();
@@ -92,6 +95,8 @@ export function DesktopAppShell() {
       if (event.key === 'Escape') {
         if (lightboxState) {
           closeLightbox();
+        } else if (importMermaidModalOpen) {
+          setImportMermaidModalOpen(false);
         } else if (exportModalOpen) {
           setExportModalOpen(false);
         } else {
@@ -101,7 +106,15 @@ export function DesktopAppShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxState, closeLightbox, exportModalOpen, setExportModalOpen, selectCard]);
+  }, [
+    lightboxState,
+    closeLightbox,
+    importMermaidModalOpen,
+    setImportMermaidModalOpen,
+    exportModalOpen,
+    setExportModalOpen,
+    selectCard,
+  ]);
 
   if (authRequired && !authenticated) {
     return <AuthGate />;
@@ -119,6 +132,7 @@ export function DesktopAppShell() {
         <InspectorPanel />
         <ConflictResolverModal />
         <ExportBoardModal />
+        <ImportMermaidModal />
         <ImageLightboxModal />
 
         {toasts.length > 0 && (

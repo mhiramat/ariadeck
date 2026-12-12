@@ -23,6 +23,8 @@ import type {
   MarkdownExportResult,
   MermaidExportOptions,
   MermaidExportResult,
+  MermaidImportOptions,
+  MermaidImportResult,
   RelationType,
   SnapshotViewMode,
   SplitCardResult,
@@ -212,6 +214,10 @@ export interface AriadeckApiClient {
   ): Promise<PngExportApiResult>;
   exportBoardJson(boardId: string): Promise<JsonExportResult>;
   importBoardJson(json: string, titleOverride?: string): Promise<BoardGraph>;
+  importBoardMermaid(
+    mermaid: string,
+    options?: MermaidImportOptions
+  ): Promise<MermaidImportResult>;
   listConflicts(boardId: string): Promise<{ conflicts: ConflictRecord[]; syncConfigured: boolean }>;
   resolveConflict(
     boardId: string,
@@ -513,6 +519,36 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
         }),
       });
       return data.graph;
+    },
+    importBoardMermaid: async (mermaid, options = {}) => {
+      if (options.targetBoardId) {
+        return request<MermaidImportResult>(
+          `/api/boards/${options.targetBoardId}/import/mermaid`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              mermaid,
+              ...(options.defaultCardType !== undefined
+                ? { defaultCardType: options.defaultCardType }
+                : {}),
+              ...(options.blockIndex !== undefined ? { blockIndex: options.blockIndex } : {}),
+            }),
+          }
+        );
+      }
+      return request<MermaidImportResult>('/api/boards/import/mermaid', {
+        method: 'POST',
+        body: JSON.stringify({
+          mermaid,
+          ...(options.title !== undefined ? { title: options.title } : {}),
+          ...(options.description !== undefined ? { description: options.description } : {}),
+          ...(options.boardType !== undefined ? { boardType: options.boardType } : {}),
+          ...(options.defaultCardType !== undefined
+            ? { defaultCardType: options.defaultCardType }
+            : {}),
+          ...(options.blockIndex !== undefined ? { blockIndex: options.blockIndex } : {}),
+        }),
+      });
     },
     listConflicts: (boardId) =>
       request<{ conflicts: ConflictRecord[]; syncConfigured: boolean }>(
