@@ -34,6 +34,20 @@ Lossless backup and restore remain separate under **Save...** / **Load...** usin
 
 Markdown export also accepts `includeMermaid?: boolean` (default `false`) to embed a fenced `mermaid` overview block beneath the board header.
 
+### 2.1 Mermaid Import (`mermaidImport.ts`)
+
+Ariadeck also provides a zero-dependency Mermaid `flowchart` / `graph` parser (`parseMermaidFlowchart`) and board importer (`BoardGraphService.importBoardFromMermaid`) supporting both standalone `.mmd` diagrams and Markdown documents with fenced ```` ```mermaid ```` code blocks:
+
+- **Input Extraction**: Automatically extracts fenced `mermaid` blocks (selecting the first `flowchart` / `graph` block by default and emitting a warning when multiple blocks are present, or honoring `blockIndex`).
+- **Round-Trip & General Mapping**:
+  - Restores board title and `boardType` hints from `%% Ariadeck board: <title> (<flow|flat>)` comments when present; otherwise `boardType: 'auto'` chooses `flat` if undirected/bidirectional edges exist and `flow` otherwise.
+  - Splits multiline node labels (`<br/>` / `\n`) into `title` (first line) and `content` (remaining lines), restoring `[todo]` / `[in_progress]` / `[done]` / `[archived]` status footers and `card_task` / `card_idea` / `card_plot_event` / `card_note` class assignments (falling back to `defaultCardType`, default `'idea'`).
+  - Maps `subgraph` titles to card `tags`, while restoring Ariadeck `step_N["Step N"]` subgraphs to `timelineOrder`.
+  - Converts cyclic edges and self-loops on `flow` boards into `jump_back` edges with warnings (and normalizes incompatible edge directions/types across `flow` / `flat` boards).
+  - Computes non-overlapping layered coordinates honoring `LR`, `RL`, `TD`/`TB`, and `BT` orientations.
+- **Create & Append Modes**: Creates a new board by default, or appends imported cards and edges below existing cards when `targetBoardId` is provided.
+- **Best-Effort Policy**: Skips unsupported directives (`%%{init:...}%%`, `style`, `click`, etc.) and unrecognized statements with warnings; raises `ValidationError` only when no valid flowchart header or nodes are found.
+
 ---
 
 ## 3. Graphviz DOT Export (`graphvizExport.ts`)
@@ -85,6 +99,8 @@ All endpoints return JSON by default for UI previews, or raw file downloads with
 - `GET /api/boards/:id/export/dot?rankdir&theme&groupByStep&preservePositions&includeMetadata&raw`
 - `GET /api/boards/:id/export/svg?view&theme&includeHeader&includeContent&includeTags&includeEdgeLabels&includeBackgroundGrid&embedImages&raw`
 - `GET /api/boards/:id/export/png?view&theme&scale&includeHeader&includeContent&includeTags&includeEdgeLabels&includeBackgroundGrid&embedImages&raw`
+- `POST /api/boards/import/mermaid` (import Mermaid/Markdown text as a new board; accepts `mermaid`, `title?`, `description?`, `boardType?`, `defaultCardType?`, `blockIndex?`)
+- `POST /api/boards/:id/import/mermaid` (append parsed Mermaid/Markdown cards and edges below existing cards on board `:id`; accepts `mermaid`, `defaultCardType?`, `blockIndex?`)
 
 ### MCP Tools
 
@@ -93,12 +109,14 @@ All endpoints return JSON by default for UI previews, or raw file downloads with
 - `export_board_graphviz`
 - `export_board_svg`
 - `export_board_png` (returns an MCP `image` content block with `mimeType: "image/png"` plus JSON filename/dimension metadata)
+- `import_board_mermaid` (imports Mermaid `flowchart`/`graph` or fenced Markdown blocks into a new board or an existing `targetBoardId`)
 
 ---
 
 ## 6. Desktop UI (`@ariadeck/desktop`)
 
-The **Ariadeck** top-left brand menu separates lossless board persistence from publishing/diagram export:
+The **Ariadeck** top-left brand menu separates lossless board persistence from publishing/diagram export and diagram import:
 
 - **Save...** / **Load...**: Save or restore boards as lossless `ariadeck-board` v1 JSON files.
+- **Import Mermaid...**: Opens `ImportMermaidModal`, supporting text pasting and `.mmd` / `.md` file upload or drag-and-drop, multi-block selection, new-board vs. append-to-current destination, `boardType` / `defaultCardType` options, and real-time client-side parse preview with warnings.
 - **Export...**: Opens `ExportBoardModal`, unifying **Markdown**, **Mermaid**, **Graphviz**, **SVG**, and **PNG** exports with per-format options, live preview, clipboard copy, and one-click download.

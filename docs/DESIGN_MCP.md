@@ -136,7 +136,7 @@ Detailed format options and REST bridge routes are documented in [`DESIGN_EXPORT
 
 * **`export_board_markdown`**: Export a timeline-ordered Markdown document with YAML frontmatter, dependency links, optional transcripts (`includeTranscripts`), and optional embedded Mermaid overview (`includeMermaid`).
 * **`export_board_json` / `import_board_json`**: Export or import lossless `ariadeck-board` v1 JSON backups.
-* **`export_board_mermaid`**: Export a Mermaid flowchart (`.mmd`) supporting `direction` (`LR` | `TD`), `groupByStep`, `includeStyles`, and `includeStatus`.
+* **`export_board_mermaid` / `import_board_mermaid`**: Export a Mermaid flowchart (`.mmd`) supporting `direction` (`LR` | `TD`), `groupByStep`, `includeStyles`, and `includeStatus`, or import a Mermaid `flowchart` / `graph` (or Markdown containing fenced ```` ```mermaid ```` blocks) into a new board or an existing `targetBoardId`.
 * **`export_board_graphviz`**: Export a Graphviz DOT digraph (`.dot`) supporting `rankdir` (`LR` | `TB`), `theme` (`light` | `dark`), `groupByStep`, `preservePositions` (`neato -n`), and `includeMetadata`.
 * **`export_board_svg`**: Render a standalone SVG snapshot (`.svg`) supporting `view` (`graph` | `timeline`), `theme` (`dark` | `light`), visual visibility toggles, and CAS cover image embedding (`embedImages`).
 * **`export_board_png`**: Render a HiDPI PNG snapshot (`.png`, `scale` `1`–`3`) and return an MCP `image` content block alongside filename and pixel dimension metadata.
