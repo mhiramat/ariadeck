@@ -21,6 +21,7 @@ import {
   type ExternalChangeSource,
   type GraphvizRankDir,
   type MermaidDirection,
+  type MermaidImportBoardTypeOption,
   type MutationContext,
   type SnapshotViewMode,
   type SupportedImageMimeType,
@@ -361,6 +362,76 @@ export function createHttpApp(
         getMutationContext(req)
       );
       res.status(201).json({ graph });
+    })
+  );
+
+  app.post(
+    '/api/boards/import/mermaid',
+    asyncHandler(async (req, res) => {
+      const body = req.body ?? {};
+      if (typeof body.mermaid !== 'string' || !body.mermaid.trim()) {
+        throw new ValidationError('Field "mermaid" is required and must be a non-empty string.');
+      }
+      if (
+        body.boardType !== undefined &&
+        body.boardType !== 'auto' &&
+        body.boardType !== 'flow' &&
+        body.boardType !== 'flat'
+      ) {
+        throw new ValidationError('Field "boardType" must be "auto", "flow", or "flat".');
+      }
+      if (
+        body.blockIndex !== undefined &&
+        (typeof body.blockIndex !== 'number' || !Number.isInteger(body.blockIndex) || body.blockIndex < 0)
+      ) {
+        throw new ValidationError('Field "blockIndex" must be a non-negative integer.');
+      }
+
+      const result = await service.importBoardFromMermaid(
+        body.mermaid,
+        {
+          ...(typeof body.title === 'string' ? { title: body.title } : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+          ...(body.boardType !== undefined
+            ? { boardType: body.boardType as MermaidImportBoardTypeOption }
+            : {}),
+          ...(typeof body.defaultCardType === 'string'
+            ? { defaultCardType: body.defaultCardType as CardType }
+            : {}),
+          ...(typeof body.blockIndex === 'number' ? { blockIndex: body.blockIndex } : {}),
+        },
+        getMutationContext(req)
+      );
+      res.status(201).json(result);
+    })
+  );
+
+  app.post(
+    '/api/boards/:id/import/mermaid',
+    asyncHandler(async (req, res) => {
+      const body = req.body ?? {};
+      if (typeof body.mermaid !== 'string' || !body.mermaid.trim()) {
+        throw new ValidationError('Field "mermaid" is required and must be a non-empty string.');
+      }
+      if (
+        body.blockIndex !== undefined &&
+        (typeof body.blockIndex !== 'number' || !Number.isInteger(body.blockIndex) || body.blockIndex < 0)
+      ) {
+        throw new ValidationError('Field "blockIndex" must be a non-negative integer.');
+      }
+
+      const result = await service.importBoardFromMermaid(
+        body.mermaid,
+        {
+          targetBoardId: paramId(req),
+          ...(typeof body.defaultCardType === 'string'
+            ? { defaultCardType: body.defaultCardType as CardType }
+            : {}),
+          ...(typeof body.blockIndex === 'number' ? { blockIndex: body.blockIndex } : {}),
+        },
+        getMutationContext(req)
+      );
+      res.status(200).json(result);
     })
   );
 

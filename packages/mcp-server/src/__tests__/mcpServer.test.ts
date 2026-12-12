@@ -411,4 +411,46 @@ describe('Ariadeck MCP Server (Resources, Tools, Prompts)', () => {
     expect(meta.filename).toBe('ariadeck-mcp-snapshot-board.png');
     expect(meta.width).toBeGreaterThan(400);
   });
+
+  it('imports Mermaid diagrams as new boards or appended cards via import_board_mermaid tool', async () => {
+    const createCall = await client.callTool({
+      name: 'import_board_mermaid',
+      arguments: {
+        mermaid: 'flowchart LR\n  subgraph Core\n    A[Init] --> B[Run]\n  end\n  B --> A',
+        title: 'MCP Mermaid Flow',
+        defaultCardType: 'task',
+      },
+    });
+    const created = parseToolText(createCall) as {
+      mode: string;
+      boardType: string;
+      importedCardIds: string[];
+      warnings: string[];
+      graph: { board: { id: string; title: string }; cards: Card[]; edges: Array<{ relationType: string }> };
+    };
+    expect(created.mode).toBe('create');
+    expect(created.boardType).toBe('flow');
+    expect(created.graph.board.title).toBe('MCP Mermaid Flow');
+    expect(created.importedCardIds).toHaveLength(2);
+    expect(created.graph.cards[0]?.tags).toEqual(['Core']);
+    expect(created.graph.edges.some((e) => e.relationType === 'jump_back')).toBe(true);
+    expect(created.warnings.length).toBeGreaterThan(0);
+
+    const appendCall = await client.callTool({
+      name: 'import_board_mermaid',
+      arguments: {
+        mermaid: 'graph TD\n  C[Cleanup] --> D[Report]',
+        targetBoardId: created.graph.board.id,
+        defaultCardType: 'note',
+      },
+    });
+    const appended = parseToolText(appendCall) as {
+      mode: string;
+      importedCardIds: string[];
+      graph: { cards: Card[] };
+    };
+    expect(appended.mode).toBe('append');
+    expect(appended.importedCardIds).toHaveLength(2);
+    expect(appended.graph.cards).toHaveLength(4);
+  });
 });

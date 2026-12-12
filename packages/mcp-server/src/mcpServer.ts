@@ -1102,6 +1102,63 @@ export function createAriadeckMcpServer(
     }
   );
 
+  server.registerTool(
+    'import_board_mermaid',
+    {
+      description:
+        'Parse a Mermaid flowchart/graph diagram (or Markdown containing fenced mermaid blocks) and import it as a new Ariadeck board or append its cards and edges to an existing board.',
+      inputSchema: {
+        mermaid: z
+          .string()
+          .describe('Mermaid flowchart/graph source text or Markdown containing fenced mermaid blocks'),
+        title: z
+          .string()
+          .optional()
+          .describe('Optional board title when creating a new board'),
+        description: z
+          .string()
+          .optional()
+          .describe('Optional board description when creating a new board'),
+        boardType: z
+          .enum(['auto', 'flow', 'flat'])
+          .optional()
+          .describe('Board type for new boards: "auto" (default), "flow", or "flat"'),
+        targetBoardId: z
+          .string()
+          .optional()
+          .describe('Existing board ID to append imported cards and edges into instead of creating a new board'),
+        defaultCardType: CardTypeSchema.optional().describe(
+          'Default card type for nodes without an explicit Ariadeck card_* class (default: "idea")'
+        ),
+        blockIndex: z
+          .number()
+          .int()
+          .min(0)
+          .optional()
+          .describe('Zero-based index of the flowchart/graph block to import when Markdown has multiple'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.importBoardFromMermaid(
+          args.mermaid,
+          {
+            title: args.title,
+            description: args.description,
+            boardType: args.boardType,
+            targetBoardId: args.targetBoardId,
+            defaultCardType: args.defaultCardType,
+            blockIndex: args.blockIndex,
+          },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
   // ---------------------------------------------------------------------------
   // Image Attachment Tools (Phase 3)
   // ---------------------------------------------------------------------------

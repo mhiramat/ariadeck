@@ -137,6 +137,16 @@ Strictly validate and import an `ariadeck-board` v1 JSON document as a new board
 - `json` (string, required)
 - `titleOverride` (string, optional)
 
+### `import_board_mermaid`
+Parse a Mermaid `flowchart` / `graph` diagram (or Markdown with fenced ```` ```mermaid ```` blocks) and import it as a new board or append its cards and edges to an existing board with automatic layout and cycle-to-`jump_back` conversion.
+- `mermaid` (string, required)
+- `title` (string, optional)
+- `description` (string, optional)
+- `boardType` (`"auto" | "flow" | "flat"`, optional, default `"auto"`)
+- `targetBoardId` (string, optional — appends below existing cards on that board when set)
+- `defaultCardType` (`"task" | "idea" | "plot_event" | "note"`, optional, default `"idea"`)
+- `blockIndex` (integer `>= 0`, optional — selects which flowchart block to import when Markdown has multiple)
+
 ### `update_edge`
 Update `relationType`, `direction`, `label`, `styleVariant`, or `color` on an existing edge with full board-type and DAG validation.
 - `edgeId` (string, required)

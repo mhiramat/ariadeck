@@ -343,4 +343,71 @@ describe('HTTP REST & SSE Bridge', () => {
       await rm(uiDir, { recursive: true, force: true });
     }
   });
+
+  it('imports Mermaid flowcharts as new boards and appends to existing boards via REST', async () => {
+    const createRes = await fetch(`${baseUrl}/api/boards/import/mermaid`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mermaid: 'flowchart LR\n  A[Start] --> B[Middle]\n  B -->|retry| A',
+        title: 'REST Mermaid Board',
+        defaultCardType: 'task',
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      mode: string;
+      boardType: string;
+      importedCardIds: string[];
+      importedEdgeIds: string[];
+      warnings: string[];
+      graph: { board: { id: string; title: string }; cards: Array<{ cardType: string }>; edges: Array<{ relationType: string }> };
+    };
+    expect(created.mode).toBe('create');
+    expect(created.boardType).toBe('flow');
+    expect(created.graph.board.title).toBe('REST Mermaid Board');
+    expect(created.importedCardIds).toHaveLength(2);
+    expect(created.importedEdgeIds).toHaveLength(2);
+    expect(created.graph.cards.every((c) => c.cardType === 'task')).toBe(true);
+    expect(created.graph.edges.some((e) => e.relationType === 'jump_back')).toBe(true);
+    expect(created.warnings.length).toBeGreaterThan(0);
+
+    // Append into the newly created board
+    const appendRes = await fetch(
+      `${baseUrl}/api/boards/${created.graph.board.id}/import/mermaid`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mermaid: '```mermaid\nflowchart TD\n  X[Extra 1] --> Y[Extra 2]\n```',
+          defaultCardType: 'note',
+        }),
+      }
+    );
+    expect(appendRes.status).toBe(200);
+    const appended = (await appendRes.json()) as {
+      mode: string;
+      importedCardIds: string[];
+      graph: { cards: unknown[] };
+    };
+    expect(appended.mode).toBe('append');
+    expect(appended.importedCardIds).toHaveLength(2);
+    expect(appended.graph.cards).toHaveLength(4);
+
+    // Invalid payload returns 400
+    const badRes = await fetch(`${baseUrl}/api/boards/import/mermaid`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mermaid: 'sequenceDiagram\n  A->>B: Hi' }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // Missing board returns 404
+    const missingRes = await fetch(`${baseUrl}/api/boards/does-not-exist/import/mermaid`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mermaid: 'flowchart LR\n  A[One]' }),
+    });
+    expect(missingRes.status).toBe(404);
+  });
 });
