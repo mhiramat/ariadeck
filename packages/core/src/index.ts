@@ -10,6 +10,7 @@ export * from './layout/edgeRouting.js';
 export * from './export/filename.js';
 export * from './export/markdownExport.js';
 export * from './export/mermaidExport.js';
+export * from './export/mermaidImport.js';
 export * from './export/graphvizExport.js';
 export * from './export/svgExport.js';
 export * from './export/jsonExportImport.js';

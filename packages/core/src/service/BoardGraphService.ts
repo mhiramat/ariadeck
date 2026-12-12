@@ -25,6 +25,11 @@ import {
   type MermaidExportResult,
 } from '../export/mermaidExport.js';
 import {
+  parseMermaidFlowchart,
+  type MermaidImportOptions,
+  type MermaidImportResult,
+} from '../export/mermaidImport.js';
+import {
   renderBoardGraphToDot,
   type GraphvizExportOptions,
   type GraphvizExportResult,
@@ -1675,6 +1680,254 @@ export class BoardGraphService {
       cards: createdCards,
       edges: createdEdges,
       attachments: createdAttachments,
+    };
+  }
+
+  /**
+   * Parses Mermaid flowchart/graph text (or Markdown with fenced mermaid blocks)
+   * and imports it either as a brand-new board or by appending nodes and edges
+   * to an existing target board inside a single atomic transaction.
+   */
+  async importBoardFromMermaid(
+    input: string,
+    options: MermaidImportOptions = {},
+    ctx?: MutationContext
+  ): Promise<MermaidImportResult> {
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+
+    if (options.targetBoardId) {
+      const targetBoard = await this.getBoard(options.targetBoardId);
+      const targetBoardType: BoardType = targetBoard.boardType ?? 'flow';
+      const parsed = parseMermaidFlowchart(input, {
+        ...options,
+        forcedBoardType: targetBoardType,
+      });
+
+      const existingCards = await this.storage.listCardsByBoard(targetBoard.id, false);
+      let offsetX = 0;
+      let offsetY = 0;
+      if (existingCards.length > 0 && parsed.nodes.length > 0) {
+        let minExistingX = Infinity;
+        let maxExistingY = -Infinity;
+        for (const c of existingCards) {
+          if (c.posX < minExistingX) minExistingX = c.posX;
+          if (c.posY > maxExistingY) maxExistingY = c.posY;
+        }
+        let minImportedX = Infinity;
+        let minImportedY = Infinity;
+        for (const n of parsed.nodes) {
+          if (n.posX < minImportedX) minImportedX = n.posX;
+          if (n.posY < minImportedY) minImportedY = n.posY;
+        }
+        const APPEND_VERTICAL_GAP = 128 + 96;
+        offsetX = Math.round(minExistingX - minImportedX);
+        offsetY = Math.round(maxExistingY + APPEND_VERTICAL_GAP - minImportedY);
+      }
+
+      const cardIdMap = new Map<string, string>();
+      const createdCards: Card[] = parsed.nodes.map((node) => {
+        const newCardId = this.generateId();
+        cardIdMap.set(node.mermaidId, newCardId);
+        return {
+          id: newCardId,
+          boardId: targetBoard.id,
+          title: node.title,
+          content: node.content,
+          cardType: node.cardType,
+          displayMode: 'standard',
+          status: node.status,
+          tags: [...node.tags],
+          posX: node.posX + offsetX,
+          posY: node.posY + offsetY,
+          isPinned: false,
+          timelineOrder: node.timelineOrder,
+          startAt: null,
+          endAt: null,
+          splitFromCardId: null,
+          mergedFromCardIds: null,
+          replacedByCardIds: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          updatedByDeviceId: deviceId,
+          version: 1,
+          deletedAt: null,
+        };
+      });
+
+      const createdEdges: Edge[] = parsed.edges.map((edge) => {
+        const canonical = canonicalizeEdgeEndpoints(
+          cardIdMap.get(edge.sourceMermaidId)!,
+          cardIdMap.get(edge.targetMermaidId)!,
+          edge.direction
+        );
+        return {
+          id: this.generateId(),
+          boardId: targetBoard.id,
+          sourceCardId: canonical.sourceCardId,
+          targetCardId: canonical.targetCardId,
+          relationType: edge.relationType,
+          direction: edge.direction,
+          ...(edge.label !== undefined ? { label: edge.label } : {}),
+          styleVariant: edge.styleVariant,
+          color: edge.color,
+          isConflicted: false,
+          conflictReason: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          updatedByDeviceId: deviceId,
+          version: 1,
+          deletedAt: null,
+        };
+      });
+
+      await this.storage.runInTransaction(async () => {
+        for (const card of createdCards) {
+          await this.storage.saveCard(card);
+          await this.recordOutbox('card', card.id, targetBoard.id, 'create', card, timestamp);
+        }
+        for (const edge of createdEdges) {
+          await this.storage.saveEdge(edge);
+          await this.recordOutbox('edge', edge.id, targetBoard.id, 'create', edge, timestamp);
+        }
+      });
+
+      if (createdCards.length > 0) {
+        this.emitEvent(
+          'card:created',
+          targetBoard.id,
+          createdCards.map((c) => c.id),
+          deviceId,
+          timestamp
+        );
+      }
+      if (createdEdges.length > 0) {
+        this.emitEvent(
+          'edge:created',
+          targetBoard.id,
+          createdEdges.map((e) => e.id),
+          deviceId,
+          timestamp
+        );
+      }
+
+      const graph = await this.getBoardGraph(targetBoard.id);
+      return {
+        graph,
+        importedCardIds: createdCards.map((c) => c.id),
+        importedEdgeIds: createdEdges.map((e) => e.id),
+        warnings: parsed.warnings,
+        boardType: targetBoardType,
+        direction: parsed.direction,
+        mode: 'append',
+      };
+    }
+
+    const parsed = parseMermaidFlowchart(input, options);
+    const title = parsed.title.trim();
+    if (!title) {
+      throw new ValidationError('Imported board title must not be empty.');
+    }
+
+    const newBoardId = this.generateId();
+    const board: Board = {
+      id: newBoardId,
+      title,
+      description: parsed.description,
+      boardType: parsed.boardType,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: 1,
+      deletedAt: null,
+    };
+
+    const cardIdMap = new Map<string, string>();
+    const createdCards: Card[] = parsed.nodes.map((node) => {
+      const newCardId = this.generateId();
+      cardIdMap.set(node.mermaidId, newCardId);
+      return {
+        id: newCardId,
+        boardId: newBoardId,
+        title: node.title,
+        content: node.content,
+        cardType: node.cardType,
+        displayMode: 'standard',
+        status: node.status,
+        tags: [...node.tags],
+        posX: node.posX,
+        posY: node.posY,
+        isPinned: false,
+        timelineOrder: node.timelineOrder,
+        startAt: null,
+        endAt: null,
+        splitFromCardId: null,
+        mergedFromCardIds: null,
+        replacedByCardIds: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      };
+    });
+
+    const createdEdges: Edge[] = parsed.edges.map((edge) => {
+      const canonical = canonicalizeEdgeEndpoints(
+        cardIdMap.get(edge.sourceMermaidId)!,
+        cardIdMap.get(edge.targetMermaidId)!,
+        edge.direction
+      );
+      return {
+        id: this.generateId(),
+        boardId: newBoardId,
+        sourceCardId: canonical.sourceCardId,
+        targetCardId: canonical.targetCardId,
+        relationType: edge.relationType,
+        direction: edge.direction,
+        ...(edge.label !== undefined ? { label: edge.label } : {}),
+        styleVariant: edge.styleVariant,
+        color: edge.color,
+        isConflicted: false,
+        conflictReason: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      };
+    });
+
+    await this.storage.runInTransaction(async () => {
+      await this.storage.saveBoard(board);
+      await this.recordOutbox('board', board.id, board.id, 'create', board, timestamp);
+
+      for (const card of createdCards) {
+        await this.storage.saveCard(card);
+        await this.recordOutbox('card', card.id, board.id, 'create', card, timestamp);
+      }
+
+      for (const edge of createdEdges) {
+        await this.storage.saveEdge(edge);
+        await this.recordOutbox('edge', edge.id, board.id, 'create', edge, timestamp);
+      }
+    });
+
+    this.emitEvent('board:created', board.id, [board.id], deviceId, timestamp);
+
+    return {
+      graph: {
+        board,
+        cards: createdCards,
+        edges: createdEdges,
+        attachments: [],
+      },
+      importedCardIds: createdCards.map((c) => c.id),
+      importedEdgeIds: createdEdges.map((e) => e.id),
+      warnings: parsed.warnings,
+      boardType: parsed.boardType,
+      direction: parsed.direction,
+      mode: 'create',
     };
   }
 
