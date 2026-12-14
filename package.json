@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "pnpm -r build",
+    "build:polecat": "bash scripts/build-polecat.sh",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "dev": "pnpm --filter @ariadeck/core build && pnpm --parallel --filter @ariadeck/mcp-server --filter @ariadeck/desktop dev",
