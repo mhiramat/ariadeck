@@ -265,6 +265,56 @@ pnpm --filter @ariadeck/android cap:sync
 pnpm --filter @ariadeck/android cap:open
 ```
 
+### 5. Build a Self-Executable Container (MINCS Polecat)
+
+On Linux, you can package Ariadeck (Node.js, `@ariadeck/mcp-server`, `@ariadeck/core` with `better-sqlite3` and `sharp`, the built Desktop UI, and minimal fonts for PNG snapshots) into a single rootless self-executable `.sh` container bundle using [MINCS `polecat`](https://github.com/mhiramat/mincs).
+
+#### Prerequisites
+
+- **Build-time**: `polecat` (from MINCS), `squashfs-tools` (`mksquashfs`), `strace`, `binutils` (`readelf`), and `curl`
+- **Runtime**: rootless `squashfuse` (recommended for instant startup) or `unsquashfs` (`squashfs-tools`), or root loop-mount support; `pasta` (from `passt`) when using `-p` port forwarding in rootless mode
+
+#### Build the Bundle
+
+```bash
+pnpm run build:polecat
+```
+
+This runs [`scripts/build-polecat.sh`](scripts/build-polecat.sh), stages production dependencies, exercises HTTP/UI, image attachment, PNG export, and MCP endpoints during `polecat` trapping, strips temporary test data, and writes the self-executable bundle to `dist/ariadeck.sh`.
+
+Useful builder options:
+
+```bash
+./scripts/build-polecat.sh -o ./dist/ariadeck.sh           # custom output path
+./scripts/build-polecat.sh --comp zstd                     # SquashFS compressor (default: auto)
+./scripts/build-polecat.sh --port 13456                    # override loopback probe port
+./scripts/build-polecat.sh --no-cjk-font                   # omit CJK fallback font for smaller bundle
+./scripts/build-polecat.sh -f tgz -o ./dist/ariadeck.tgz   # export minimal rootfs tarball for marten import
+./scripts/build-polecat.sh --skip-build                    # reuse existing workspace dist/ outputs
+```
+
+#### Run the Container
+
+Bind-mount a host directory to `/data` to persist `ariadeck.db`, `media/`, and `auth-token`:
+
+```bash
+mkdir -p ./ariadeck-data
+
+# 1. Inspect bundled command, target architecture, and detected listening port
+./dist/ariadeck.sh --info
+
+# 2. Foreground HTTP + Desktop UI + Streamable HTTP MCP on http://127.0.0.1:3456
+./dist/ariadeck.sh -b "$PWD/ariadeck-data:/data"
+
+# 3. Background + isolated network namespace + port forwarding (requires --allow-remote to bind 0.0.0.0; token auth stays enforced)
+./dist/ariadeck.sh -B -p 13456:3456 -b "$PWD/ariadeck-data:/data" -- --allow-remote
+
+# 4. Run as a stdio MCP server (for local MCP clients)
+./dist/ariadeck.sh -b "$PWD/ariadeck-data:/data" -- mcp
+```
+
+To stop a `-B` background container, send `SIGTERM` to the PID inside the temporary directory printed at startup (`kill -TERM "$(cat "$DIR/tmp/pid")"`).
+
 ## Development & Testing
 
 Run typechecking, production builds, and the full Vitest test suite across all workspace packages:
