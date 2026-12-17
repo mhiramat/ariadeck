@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import type { Board, BoardGraph, Card, Edge, GraphEvent } from '@ariadeck/core';
+import {
+  DEFAULT_PROJECT_ID,
+  type Board,
+  type BoardGraph,
+  type Card,
+  type Edge,
+  type GraphEvent,
+  type Project,
+} from '@ariadeck/core';
 import type { AriadeckApiClient } from '../../api/client.ts';
 import { createBoardStore } from '../useBoardStore.ts';
 
@@ -453,5 +461,98 @@ describe('useBoardStore', () => {
     expect(store.getState().activeBoardId).toBe(existingBoard.id);
     expect(store.getState().graph?.cards).toHaveLength(2);
     expect(store.getState().toasts.at(-1)?.message).toContain('Appended 1 cards');
+  });
+
+  it('switches projects cleanly (including empty projects) and auto-detects project JSON bundles in importJson', async () => {
+    window.localStorage.clear();
+    const defaultProj: Project = {
+      id: DEFAULT_PROJECT_ID,
+      name: 'Default',
+      description: '',
+      color: null,
+      sortOrder: 0,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByDeviceId: 'ariadeck-test',
+      version: 1,
+      deletedAt: null,
+    };
+    const emptyProj: Project = {
+      id: 'proj-empty',
+      name: 'Empty Project',
+      description: '',
+      color: '#10b981',
+      sortOrder: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByDeviceId: 'ariadeck-test',
+      version: 1,
+      deletedAt: null,
+    };
+    const importedProj: Project = {
+      id: 'proj-imported',
+      name: 'Shared Repo',
+      description: '',
+      color: '#6366f1',
+      sortOrder: 2,
+      createdAt: NOW,
+      updatedAt: NOW,
+      updatedByDeviceId: 'ariadeck-test',
+      version: 1,
+      deletedAt: null,
+    };
+
+    const b1 = makeBoard('board-1');
+    const bImp: Board = { ...makeBoard('board-imp'), projectId: 'proj-imported', title: 'Imported' };
+    const g1: BoardGraph = { board: b1, cards: [], edges: [], attachments: [] };
+    const gImp: BoardGraph = { board: bImp, cards: [], edges: [], attachments: [] };
+
+    let importedBundle = false;
+    const importProjectJsonSpy = vi.fn().mockImplementation(async () => {
+      importedBundle = true;
+      return {
+        project: importedProj,
+        graphs: [gImp],
+        importedBoardCount: 1,
+        mode: 'create' as const,
+      };
+    });
+
+    const api = {
+      listProjects: vi.fn().mockImplementation(async () => ({
+        projects: importedBundle
+          ? [defaultProj, emptyProj, importedProj]
+          : [defaultProj, emptyProj],
+        boardCounts: {},
+      })),
+      listBoards: vi.fn().mockImplementation(async () => (importedBundle ? [b1, bImp] : [b1])),
+      getBoardGraph: vi.fn().mockImplementation(async (id: string) =>
+        id === 'board-imp' ? gImp : g1
+      ),
+      importProjectJson: importProjectJsonSpy,
+    } as unknown as AriadeckApiClient;
+
+    const store = createBoardStore(api);
+    await store.getState().initialize();
+    expect(store.getState().activeBoardId).toBe('board-1');
+
+    // Switch to empty project -> clears activeBoardId & graph
+    await store.getState().selectProject('proj-empty');
+    expect(store.getState().activeProjectId).toBe('proj-empty');
+    expect(store.getState().activeBoardId).toBeNull();
+    expect(store.getState().graph).toBeNull();
+
+    // importJson auto-detects ariadeck-project bundle
+    const bundleJson = JSON.stringify({
+      format: 'ariadeck-project',
+      schemaVersion: 1,
+      project: { name: 'Shared Repo' },
+      boards: [],
+    });
+    const resGraph = await store.getState().importJson(bundleJson);
+    expect(importProjectJsonSpy).toHaveBeenCalledWith(bundleJson, {});
+    expect(resGraph?.board.id).toBe('board-imp');
+    expect(store.getState().activeProjectId).toBe('proj-imported');
+    expect(store.getState().activeBoardId).toBe('board-imp');
   });
 });

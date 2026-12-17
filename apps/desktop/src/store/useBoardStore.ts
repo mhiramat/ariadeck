@@ -1,31 +1,39 @@
 import { create } from 'zustand';
-import type {
-  Board,
-  BoardConversionStrategy,
-  BoardGraph,
-  BoardType,
-  Card,
-  CardAttachment,
-  CardDisplayMode,
-  CardStatus,
-  CardType,
-  ConflictRecord,
-  ConflictResolutionAction,
-  EdgeDirection,
-  EdgeStyleVariant,
-  GraphEvent,
-  GraphvizExportOptions,
-  GraphvizExportResult,
-  ImageAttachmentResult,
-  JsonExportResult,
-  MarkdownExportResult,
-  MermaidExportOptions,
-  MermaidExportResult,
-  MermaidImportOptions,
-  MermaidImportResult,
-  RelationType,
-  SplitSubCardInput,
-  SvgExportResult,
+import {
+  DEFAULT_PROJECT_ID,
+  DEFAULT_PROJECT_NAME,
+  type Board,
+  type BoardConversionStrategy,
+  type BoardGraph,
+  type BoardSortBy,
+  type BoardType,
+  type Card,
+  type CardAttachment,
+  type CardDisplayMode,
+  type CardStatus,
+  type CardType,
+  type ConflictRecord,
+  type ConflictResolutionAction,
+  type EdgeDirection,
+  type EdgeStyleVariant,
+  type GraphEvent,
+  type GraphvizExportOptions,
+  type GraphvizExportResult,
+  type ImageAttachmentResult,
+  type ImportProjectJsonOptions,
+  type ImportProjectJsonResult,
+  type JsonExportResult,
+  type MarkdownExportResult,
+  type MermaidExportOptions,
+  type MermaidExportResult,
+  type MermaidImportOptions,
+  type MermaidImportResult,
+  type Project,
+  type ProjectJsonExportResult,
+  type RelationType,
+  type SortOrder,
+  type SplitSubCardInput,
+  type SvgExportResult,
 } from '@ariadeck/core';
 import {
   createAriadeckApiClient,
@@ -33,6 +41,7 @@ import {
   type MarkdownExportApiOptions,
   type PngExportApiOptions,
   type PngExportApiResult,
+  type ProjectBoardCounts,
   type SnapshotExportApiOptions,
 } from '../api/client.ts';
 
@@ -68,8 +77,69 @@ export interface BoardPositionHistory {
 }
 
 const MAX_POSITION_HISTORY = 50;
+const ACTIVE_PROJECT_STORAGE_KEY = 'ariadeck:activeProjectId';
+
+function buildFallbackDefaultProject(): Project {
+  const now = new Date().toISOString();
+  return {
+    id: DEFAULT_PROJECT_ID,
+    name: DEFAULT_PROJECT_NAME,
+    description: 'Default project for Ariadeck boards.',
+    color: null,
+    sortOrder: 0,
+    createdAt: now,
+    updatedAt: now,
+    updatedByDeviceId: 'local',
+    version: 1,
+    deletedAt: null,
+  };
+}
+
+function readPersistedProjectId(): string | 'all' {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return DEFAULT_PROJECT_ID;
+  }
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY)?.trim();
+    return raw || DEFAULT_PROJECT_ID;
+  } catch {
+    return DEFAULT_PROJECT_ID;
+  }
+}
+
+function writePersistedProjectId(projectId: string | 'all'): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, projectId);
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+export function getBoardProjectId(board: Board): string {
+  return board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID;
+}
+
+export function isBoardVisibleInProject(
+  board: Board,
+  activeProjectId: string | 'all',
+  includeArchived = false
+): boolean {
+  if (!includeArchived && board.isArchived) {
+    return false;
+  }
+  if (activeProjectId === 'all') {
+    return true;
+  }
+  return getBoardProjectId(board) === activeProjectId;
+}
 
 export interface BoardStoreState {
+  projects: Project[];
+  projectBoardCounts: Record<string, ProjectBoardCounts>;
+  activeProjectId: string | 'all';
   boards: Board[];
   activeBoardId: string | null;
   graph: BoardGraph | null;
@@ -78,6 +148,12 @@ export interface BoardStoreState {
   positionHistoryByBoard: Record<string, BoardPositionHistory>;
   lightboxState: LightboxState | null;
   boardListOpen: boolean;
+  boardSearchQuery: string;
+  boardTypeFilter: 'all' | BoardType;
+  showArchivedBoards: boolean;
+  boardSortBy: BoardSortBy;
+  boardSortOrder: SortOrder;
+  projectModalOpen: boolean;
   conflictModalOpen: boolean;
   exportModalOpen: boolean;
   importMermaidModalOpen: boolean;
@@ -96,16 +172,34 @@ export interface BoardStoreState {
   initialize: () => Promise<void>;
   login: (token: string) => Promise<boolean>;
   logout: () => Promise<void>;
+  selectProject: (projectId: string | 'all') => Promise<void>;
+  createProject: (input: {
+    name: string;
+    description?: string;
+    color?: string | null;
+  }) => Promise<Project | null>;
+  updateProject: (
+    projectId: string,
+    patch: { name?: string; description?: string; color?: string | null; sortOrder?: number }
+  ) => Promise<Project | null>;
+  deleteProject: (projectId: string, reassignToProjectId?: string) => Promise<boolean>;
   selectBoard: (boardId: string) => Promise<void>;
   createBoard: (
     title: string,
     description?: string,
-    boardType?: BoardType
+    boardType?: BoardType,
+    projectId?: string
   ) => Promise<Board | null>;
   updateBoard: (
     boardId: string,
-    patch: { title?: string; description?: string }
+    patch: { title?: string; description?: string; projectId?: string; isArchived?: boolean }
   ) => Promise<Board | null>;
+  moveBoardToProject: (boardId: string, targetProjectId: string) => Promise<Board | null>;
+  duplicateBoard: (
+    boardId: string,
+    options?: { title?: string; projectId?: string }
+  ) => Promise<BoardGraph | null>;
+  archiveBoard: (boardId: string, archived?: boolean) => Promise<Board | null>;
   convertBoardType: (
     boardId: string,
     targetType: BoardType,
@@ -114,6 +208,12 @@ export interface BoardStoreState {
   deleteBoard: (boardId: string) => Promise<void>;
   refreshActiveBoard: () => Promise<void>;
 
+  setProjectModalOpen: (open: boolean) => void;
+  setBoardSearchQuery: (query: string) => void;
+  setBoardTypeFilter: (filter: 'all' | BoardType) => void;
+  setShowArchivedBoards: (show: boolean) => void;
+  setBoardSortBy: (sortBy: BoardSortBy) => void;
+  setBoardSortOrder: (sortOrder: SortOrder) => void;
   toggleBoardList: () => void;
   setBoardListOpen: (open: boolean) => void;
   selectCard: (cardId: string | null) => void;
@@ -236,6 +336,14 @@ export interface BoardStoreState {
   exportSvg: (options?: SnapshotExportApiOptions) => Promise<SvgExportResult | null>;
   exportPng: (options?: PngExportApiOptions) => Promise<PngExportApiResult | null>;
   exportJson: () => Promise<JsonExportResult | null>;
+  exportProjectJson: (
+    projectId: string,
+    includeArchived?: boolean
+  ) => Promise<ProjectJsonExportResult | null>;
+  importProjectJson: (
+    jsonText: string,
+    options?: ImportProjectJsonOptions
+  ) => Promise<ImportProjectJsonResult | null>;
   importJson: (jsonText: string) => Promise<BoardGraph | null>;
   importMermaid: (
     mermaidText: string,
@@ -296,7 +404,44 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
   let toastSeq = 1;
   let boardSwitchSeq = 0;
 
+  const computeBoardCounts = (
+    projects: Project[],
+    boards: Board[]
+  ): Record<string, ProjectBoardCounts> => {
+    const counts: Record<string, ProjectBoardCounts> = {};
+    for (const project of projects) {
+      counts[project.id] = { active: 0, archived: 0 };
+    }
+    for (const board of boards) {
+      const pid = getBoardProjectId(board);
+      const entry = counts[pid] ?? { active: 0, archived: 0 };
+      if (board.isArchived) entry.archived += 1;
+      else entry.active += 1;
+      counts[pid] = entry;
+    }
+    return counts;
+  };
+
+  const fetchProjectsAndBoards = async (): Promise<{
+    projects: Project[];
+    projectBoardCounts: Record<string, ProjectBoardCounts>;
+    boards: Board[];
+  }> => {
+    const supportsProjects = typeof api.listProjects === 'function';
+    const [projectsRes, boards] = await Promise.all([
+      supportsProjects ? api.listProjects() : Promise.resolve(null),
+      supportsProjects ? api.listBoards({ includeArchived: true }) : api.listBoards(),
+    ]);
+    const projects = projectsRes?.projects ?? [buildFallbackDefaultProject()];
+    const projectBoardCounts =
+      projectsRes?.boardCounts ?? computeBoardCounts(projects, boards);
+    return { projects, projectBoardCounts, boards };
+  };
+
   return create<BoardStoreState>((set, get) => ({
+    projects: [buildFallbackDefaultProject()],
+    projectBoardCounts: {},
+    activeProjectId: DEFAULT_PROJECT_ID,
     boards: [],
     activeBoardId: null,
     graph: null,
@@ -305,6 +450,12 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     positionHistoryByBoard: {},
     lightboxState: null,
     boardListOpen: false,
+    boardSearchQuery: '',
+    boardTypeFilter: 'all',
+    showArchivedBoards: false,
+    boardSortBy: 'updatedAt',
+    boardSortOrder: 'desc',
+    projectModalOpen: false,
     conflictModalOpen: false,
     exportModalOpen: false,
     importMermaidModalOpen: false,
@@ -371,19 +522,33 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
           set({ authChecked: true });
         }
 
-        let boards = await api.listBoards();
+        let { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        const persistedProject = readPersistedProjectId();
+        const resolvedProjectId: string | 'all' =
+          persistedProject === 'all' || projects.some((p) => p.id === persistedProject)
+            ? persistedProject
+            : DEFAULT_PROJECT_ID;
+
         if (boards.length === 0) {
+          const targetProjectId =
+            resolvedProjectId === 'all' ? DEFAULT_PROJECT_ID : resolvedProjectId;
           const defaultBoard = await api.createBoard({
             title: 'My First Board',
             description: 'Double-click the canvas to add cards and connect dependencies.',
+            ...(typeof api.listProjects === 'function' ? { projectId: targetProjectId } : {}),
           });
           boards = [defaultBoard];
+          projectBoardCounts = computeBoardCounts(projects, boards);
         }
-        const firstBoardId = boards[0]!.id;
-        const graph = await api.getBoardGraph(firstBoardId);
+
+        const visibleBoards = boards.filter((b) =>
+          isBoardVisibleInProject(b, resolvedProjectId, false)
+        );
+        const firstBoardId = visibleBoards[0]?.id ?? null;
+        const graph = firstBoardId ? await api.getBoardGraph(firstBoardId) : null;
         let conflicts: ConflictRecord[] = [];
         let syncConfigured = false;
-        if (typeof api.listConflicts === 'function') {
+        if (firstBoardId && typeof api.listConflicts === 'function') {
           try {
             const conflictData = await api.listConflicts(firstBoardId);
             conflicts = conflictData.conflicts;
@@ -392,12 +557,18 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
             // Ignore if conflict endpoint is unavailable in mocked tests.
           }
         }
+        const nextViewMode =
+          graph && (graph.board.boardType ?? 'flow') === 'flat' ? 'graph' : get().viewMode;
         set({
+          projects,
+          projectBoardCounts,
+          activeProjectId: resolvedProjectId,
           boards,
           activeBoardId: firstBoardId,
           graph,
           conflicts,
           syncConfigured,
+          viewMode: nextViewMode,
           loading: false,
           connectionStatus: 'connected',
         });
@@ -450,6 +621,121 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       });
     },
 
+    selectProject: async (projectId) => {
+      const switchId = ++boardSwitchSeq;
+      writePersistedProjectId(projectId);
+      const boards = get().boards;
+      const currentActiveId = get().activeBoardId;
+      const currentBoard = currentActiveId
+        ? boards.find((b) => b.id === currentActiveId) ?? null
+        : null;
+      const currentStillValid =
+        currentBoard !== null &&
+        isBoardVisibleInProject(currentBoard, projectId, get().showArchivedBoards);
+
+      if (currentStillValid) {
+        set({ activeProjectId: projectId });
+        return;
+      }
+
+      const candidate =
+        boards.find((b) => isBoardVisibleInProject(b, projectId, false)) ??
+        (get().showArchivedBoards
+          ? boards.find((b) => isBoardVisibleInProject(b, projectId, true))
+          : undefined);
+
+      if (!candidate) {
+        set({
+          activeProjectId: projectId,
+          activeBoardId: null,
+          graph: null,
+          selectedCardId: null,
+          selectedCardIds: [],
+          lightboxState: null,
+        });
+        return;
+      }
+
+      set({
+        activeProjectId: projectId,
+        loading: true,
+        selectedCardId: null,
+        selectedCardIds: [],
+        lightboxState: null,
+      });
+      try {
+        const graph = await api.getBoardGraph(candidate.id);
+        if (switchId !== boardSwitchSeq) return;
+        const nextViewMode =
+          (graph.board.boardType ?? 'flow') === 'flat' ? 'graph' : get().viewMode;
+        set({
+          activeBoardId: candidate.id,
+          graph,
+          loading: false,
+          viewMode: nextViewMode,
+        });
+      } catch (error) {
+        if (switchId !== boardSwitchSeq) return;
+        set({ loading: false });
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to switch project.'
+        );
+      }
+    },
+
+    createProject: async (input) => {
+      try {
+        const project = await api.createProject(input);
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        set({ projects, projectBoardCounts, boards });
+        await get().selectProject(project.id);
+        get().pushToast('success', `Created project "${project.name}".`);
+        return project;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to create project.'
+        );
+        return null;
+      }
+    },
+
+    updateProject: async (projectId, patch) => {
+      try {
+        const updated = await api.updateProject(projectId, patch);
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        set({ projects, projectBoardCounts, boards });
+        get().pushToast('success', `Updated project "${updated.name}".`);
+        return updated;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to update project.'
+        );
+        return null;
+      }
+    },
+
+    deleteProject: async (projectId, reassignToProjectId) => {
+      try {
+        const result = await api.deleteProject(projectId, reassignToProjectId);
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        set({ projects, projectBoardCounts, boards });
+        if (get().activeProjectId === projectId) {
+          await get().selectProject(result.reassignedToProjectId);
+        }
+        get().pushToast('info', 'Project deleted.');
+        return true;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to delete project.'
+        );
+        return false;
+      }
+    },
+
     selectBoard: async (boardId) => {
       const switchId = ++boardSwitchSeq;
       set({ loading: true, selectedCardId: null, selectedCardIds: [] });
@@ -458,7 +744,22 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
         if (switchId !== boardSwitchSeq) return;
         const nextViewMode =
           (graph.board.boardType ?? 'flow') === 'flat' ? 'graph' : get().viewMode;
-        set({ activeBoardId: boardId, graph, loading: false, viewMode: nextViewMode });
+        const boardProjectId = getBoardProjectId(graph.board);
+        const currentProjectId = get().activeProjectId;
+        const nextProjectId =
+          currentProjectId === 'all' || currentProjectId === boardProjectId
+            ? currentProjectId
+            : boardProjectId;
+        if (nextProjectId !== currentProjectId) {
+          writePersistedProjectId(nextProjectId);
+        }
+        set({
+          activeProjectId: nextProjectId,
+          activeBoardId: boardId,
+          graph,
+          loading: false,
+          viewMode: nextViewMode,
+        });
       } catch (error) {
         if (switchId !== boardSwitchSeq) return;
         set({ loading: false });
@@ -469,13 +770,23 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
-    createBoard: async (title, description = '', boardType = 'flow') => {
+    createBoard: async (title, description = '', boardType = 'flow', projectId) => {
       try {
-        const board = await api.createBoard({ title, description, boardType });
-        const boards = await api.listBoards();
+        const targetProjectId =
+          projectId ??
+          (get().activeProjectId === 'all' ? DEFAULT_PROJECT_ID : get().activeProjectId);
+        const board = await api.createBoard({
+          title,
+          description,
+          boardType,
+          ...(typeof api.listProjects === 'function' ? { projectId: targetProjectId } : {}),
+        });
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
         const graph = await api.getBoardGraph(board.id);
         const nextViewMode = boardType === 'flat' ? 'graph' : get().viewMode;
         set({
+          projects,
+          projectBoardCounts,
           boards,
           activeBoardId: board.id,
           graph,
@@ -496,11 +807,11 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     convertBoardType: async (boardId, targetType, strategy = 'demote_incompatible') => {
       try {
         await api.convertBoardType(boardId, { targetType, strategy });
-        const boards = await api.listBoards();
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
         const isCurrent = get().activeBoardId === boardId;
         const graph = isCurrent ? await api.getBoardGraph(boardId) : get().graph;
         const nextViewMode = isCurrent && targetType === 'flat' ? 'graph' : get().viewMode;
-        set({ boards, graph, viewMode: nextViewMode });
+        set({ projects, projectBoardCounts, boards, graph, viewMode: nextViewMode });
         get().pushToast('success', `Converted board to "${targetType}" mode.`);
         return true;
       } catch (error) {
@@ -515,10 +826,10 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     updateBoard: async (boardId, patch) => {
       try {
         const updated = await api.updateBoard(boardId, patch);
-        const boards = await api.listBoards();
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
         const isCurrent = get().activeBoardId === boardId;
         const graph = isCurrent ? await api.getBoardGraph(boardId) : get().graph;
-        set({ boards, graph });
+        set({ projects, projectBoardCounts, boards, graph });
         get().pushToast('success', `Updated board "${updated.title}".`);
         return updated;
       } catch (error) {
@@ -530,25 +841,105 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
+    moveBoardToProject: async (boardId, targetProjectId) => {
+      const updated = await get().updateBoard(boardId, { projectId: targetProjectId });
+      if (updated && get().activeBoardId === boardId) {
+        const activeProject = get().activeProjectId;
+        if (activeProject !== 'all' && activeProject !== targetProjectId) {
+          await get().selectProject(activeProject);
+        }
+      }
+      return updated;
+    },
+
+    duplicateBoard: async (boardId, options = {}) => {
+      try {
+        const graph = await api.duplicateBoard(boardId, options);
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        const dupProjectId = getBoardProjectId(graph.board);
+        const nextProjectId =
+          get().activeProjectId === 'all' || get().activeProjectId === dupProjectId
+            ? get().activeProjectId
+            : dupProjectId;
+        set({
+          projects,
+          projectBoardCounts,
+          activeProjectId: nextProjectId,
+          boards,
+          activeBoardId: graph.board.id,
+          graph,
+          selectedCardId: null,
+          selectedCardIds: [],
+        });
+        get().pushToast('success', `Duplicated board "${graph.board.title}".`);
+        return graph;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to duplicate board.'
+        );
+        return null;
+      }
+    },
+
+    archiveBoard: async (boardId, archived = true) => {
+      try {
+        const updated = await api.updateBoard(boardId, { isArchived: archived });
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        set({ projects, projectBoardCounts, boards });
+        if (archived && get().activeBoardId === boardId && !get().showArchivedBoards) {
+          await get().selectProject(get().activeProjectId);
+        } else if (get().activeBoardId === boardId) {
+          const graph = await api.getBoardGraph(boardId);
+          set({ graph });
+        }
+        get().pushToast(
+          'info',
+          archived
+            ? `Archived "${updated.title}".`
+            : `Restored "${updated.title}".`
+        );
+        return updated;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to update board archive status.'
+        );
+        return null;
+      }
+    },
+
     deleteBoard: async (boardId) => {
       try {
         await api.deleteBoard(boardId);
-        let boards = await api.listBoards();
-        if (boards.length === 0) {
+        let { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        if (boards.length === 0 && typeof api.listProjects !== 'function') {
           const fallback = await api.createBoard({
             title: 'Untitled Board',
             description: '',
           });
           boards = [fallback];
+          projectBoardCounts = computeBoardCounts(projects, boards);
         }
+
+        const activeProject = get().activeProjectId;
+        const visibleInProject = boards.filter((b) =>
+          isBoardVisibleInProject(b, activeProject, get().showArchivedBoards)
+        );
+        const currentActive = get().activeBoardId;
         const nextBoardId =
-          get().activeBoardId === boardId ? boards[0]!.id : (get().activeBoardId ?? boards[0]!.id);
-        const graph = await api.getBoardGraph(nextBoardId);
+          currentActive === boardId
+            ? (visibleInProject[0]?.id ?? null)
+            : (currentActive ?? visibleInProject[0]?.id ?? null);
+        const graph = nextBoardId ? await api.getBoardGraph(nextBoardId) : null;
         set({
+          projects,
+          projectBoardCounts,
           boards,
           activeBoardId: nextBoardId,
           graph,
           selectedCardId: null,
+          selectedCardIds: [],
         });
         get().pushToast('info', 'Board deleted.');
       } catch (error) {
@@ -559,6 +950,12 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
+    setProjectModalOpen: (open) => set({ projectModalOpen: open }),
+    setBoardSearchQuery: (query) => set({ boardSearchQuery: query }),
+    setBoardTypeFilter: (filter) => set({ boardTypeFilter: filter }),
+    setShowArchivedBoards: (show) => set({ showArchivedBoards: show }),
+    setBoardSortBy: (sortBy) => set({ boardSortBy: sortBy }),
+    setBoardSortOrder: (sortOrder) => set({ boardSortOrder: sortOrder }),
     toggleBoardList: () => set((state) => ({ boardListOpen: !state.boardListOpen })),
     setBoardListOpen: (open) => set({ boardListOpen: open }),
 
@@ -566,10 +963,22 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       const requestedBoardId = get().activeBoardId;
       const switchId = boardSwitchSeq;
       try {
-        const boards = await api.listBoards();
-        if (boards.length === 0) {
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        const activeProjectId = get().activeProjectId;
+        const resolvedProjectId: string | 'all' =
+          activeProjectId === 'all' || projects.some((p) => p.id === activeProjectId)
+            ? activeProjectId
+            : DEFAULT_PROJECT_ID;
+
+        const visibleInProject = boards.filter((b) =>
+          isBoardVisibleInProject(b, resolvedProjectId, get().showArchivedBoards)
+        );
+        if (visibleInProject.length === 0) {
           if (get().activeBoardId === requestedBoardId && switchId === boardSwitchSeq) {
             set({
+              projects,
+              projectBoardCounts,
+              activeProjectId: resolvedProjectId,
               boards,
               activeBoardId: null,
               graph: null,
@@ -578,20 +987,21 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
               lightboxState: null,
             });
           } else {
-            set({ boards });
+            set({ projects, projectBoardCounts, boards });
           }
           return;
         }
 
         const targetBoardId =
-          requestedBoardId && boards.some((b) => b.id === requestedBoardId)
+          requestedBoardId &&
+          boards.some((b) => b.id === requestedBoardId)
             ? requestedBoardId
-            : boards[0]!.id;
+            : visibleInProject[0]!.id;
 
         const graph = await api.getBoardGraph(targetBoardId);
         // Ignore stale graph responses if the user switched/imported another board while in flight
         if (get().activeBoardId !== requestedBoardId || switchId !== boardSwitchSeq) {
-          set({ boards });
+          set({ projects, projectBoardCounts, boards });
           return;
         }
 
@@ -607,6 +1017,9 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
           (graph.board.boardType ?? 'flow') === 'flat' ? 'graph' : get().viewMode;
 
         set({
+          projects,
+          projectBoardCounts,
+          activeProjectId: resolvedProjectId,
           boards,
           activeBoardId: targetBoardId,
           graph,
@@ -1236,19 +1649,97 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
       }
     },
 
-    importJson: async (jsonText) => {
+    exportProjectJson: async (projectId, includeArchived = false) => {
+      try {
+        const result = await api.exportProjectJson(projectId, includeArchived);
+        triggerBrowserDownload(
+          new Blob([result.json], { type: 'application/json;charset=utf-8' }),
+          result.filename
+        );
+        get().pushToast(
+          'success',
+          `Exported ${result.filename} (${result.boardCount} board${result.boardCount === 1 ? '' : 's'}).`
+        );
+        return result;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to export project JSON.'
+        );
+        return null;
+      }
+    },
+
+    importProjectJson: async (jsonText, options = {}) => {
       const switchId = ++boardSwitchSeq;
       try {
-        const imported = await api.importBoardJson(jsonText);
-        const [boards, freshGraph] = await Promise.all([
-          api.listBoards(),
+        const result = await api.importProjectJson(jsonText, options);
+        const { projects, projectBoardCounts, boards } = await fetchProjectsAndBoards();
+        const firstImportedBoard = result.graphs[0]?.board ?? null;
+        const freshGraph = firstImportedBoard
+          ? await api.getBoardGraph(firstImportedBoard.id).catch(() => result.graphs[0] ?? null)
+          : null;
+
+        writePersistedProjectId(result.project.id);
+        if (switchId !== boardSwitchSeq) {
+          set({ projects, projectBoardCounts, boards });
+          return result;
+        }
+        set({
+          projects,
+          projectBoardCounts,
+          activeProjectId: result.project.id,
+          boards,
+          activeBoardId: freshGraph ? freshGraph.board.id : null,
+          graph: freshGraph,
+          selectedCardId: null,
+          selectedCardIds: [],
+          projectModalOpen: false,
+        });
+        get().pushToast(
+          'success',
+          `Imported project "${result.project.name}" (${result.importedBoardCount} board${result.importedBoardCount === 1 ? '' : 's'}).`
+        );
+        return result;
+      } catch (error) {
+        get().pushToast(
+          'error',
+          error instanceof Error ? error.message : 'Failed to import project JSON.'
+        );
+        return null;
+      }
+    },
+
+    importJson: async (jsonText) => {
+      try {
+        const parsed = JSON.parse(jsonText) as { format?: unknown };
+        if (parsed && typeof parsed === 'object' && parsed.format === 'ariadeck-project') {
+          const importedProject = await get().importProjectJson(jsonText);
+          return importedProject?.graphs[0] ?? null;
+        }
+      } catch {
+        // Fall through to board JSON importer for standard validation error reporting.
+      }
+
+      const switchId = ++boardSwitchSeq;
+      try {
+        const targetProjectId =
+          get().activeProjectId === 'all' ? DEFAULT_PROJECT_ID : get().activeProjectId;
+        const imported = await api.importBoardJson(
+          jsonText,
+          typeof api.listProjects === 'function' ? { projectId: targetProjectId } : undefined
+        );
+        const [{ projects, projectBoardCounts, boards }, freshGraph] = await Promise.all([
+          fetchProjectsAndBoards(),
           api.getBoardGraph(imported.board.id).catch(() => imported),
         ]);
         if (switchId !== boardSwitchSeq) {
-          set({ boards });
+          set({ projects, projectBoardCounts, boards });
           return freshGraph;
         }
         set({
+          projects,
+          projectBoardCounts,
           boards,
           activeBoardId: freshGraph.board.id,
           graph: freshGraph,
@@ -1271,17 +1762,25 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
     importMermaid: async (mermaidText, options = {}) => {
       const switchId = ++boardSwitchSeq;
       try {
-        const result = await api.importBoardMermaid(mermaidText, options);
+        const targetProjectId =
+          get().activeProjectId === 'all' ? DEFAULT_PROJECT_ID : get().activeProjectId;
+        const effectiveOptions =
+          options.targetBoardId || typeof api.listProjects !== 'function'
+            ? options
+            : { projectId: targetProjectId, ...options };
+        const result = await api.importBoardMermaid(mermaidText, effectiveOptions);
         const targetId = result.graph.board.id;
-        const [boards, freshGraph] = await Promise.all([
-          api.listBoards(),
+        const [{ projects, projectBoardCounts, boards }, freshGraph] = await Promise.all([
+          fetchProjectsAndBoards(),
           api.getBoardGraph(targetId).catch(() => result.graph),
         ]);
         if (switchId !== boardSwitchSeq) {
-          set({ boards });
+          set({ projects, projectBoardCounts, boards });
           return { ...result, graph: freshGraph };
         }
         set({
+          projects,
+          projectBoardCounts,
           boards,
           activeBoardId: freshGraph.board.id,
           graph: freshGraph,
@@ -1320,10 +1819,17 @@ export function createBoardStore(api: AriadeckApiClient = createAriadeckApiClien
         onError: () => set({ connectionStatus: 'disconnected' }),
         onEvent: (event: GraphEvent) => {
           const currentActiveId = get().activeBoardId;
-          if (event.boardId && currentActiveId !== null && event.boardId !== currentActiveId) {
-            void api
-              .listBoards()
-              .then((boards) => set({ boards }))
+          if (event.type.startsWith('project:')) {
+            void get().refreshActiveBoard();
+          } else if (
+            event.boardId &&
+            currentActiveId !== null &&
+            event.boardId !== currentActiveId
+          ) {
+            void fetchProjectsAndBoards()
+              .then(({ projects, projectBoardCounts, boards }) =>
+                set({ projects, projectBoardCounts, boards })
+              )
               .catch(() => undefined);
           } else {
             void get().refreshActiveBoard();

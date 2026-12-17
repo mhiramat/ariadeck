@@ -11,6 +11,8 @@ import type {
   CardType,
   ConflictRecord,
   ConflictResolutionAction,
+  DeleteProjectResult,
+  DuplicateBoardOptions,
   Edge,
   EdgeDirection,
   EdgeStyleVariant,
@@ -19,12 +21,17 @@ import type {
   GraphvizExportOptions,
   GraphvizExportResult,
   ImageAttachmentResult,
+  ImportProjectJsonOptions,
+  ImportProjectJsonResult,
   JsonExportResult,
+  ListBoardsOptions,
   MarkdownExportResult,
   MermaidExportOptions,
   MermaidExportResult,
   MermaidImportOptions,
   MermaidImportResult,
+  Project,
+  ProjectJsonExportResult,
   RelationType,
   SnapshotViewMode,
   SplitCardResult,
@@ -83,6 +90,16 @@ export class ApiError extends Error {
   }
 }
 
+export interface ProjectBoardCounts {
+  active: number;
+  archived: number;
+}
+
+export interface ListProjectsResponse {
+  projects: Project[];
+  boardCounts: Record<string, ProjectBoardCounts>;
+}
+
 export interface AuthStatus {
   authRequired: boolean;
   authenticated: boolean;
@@ -93,9 +110,35 @@ export interface AriadeckApiClient {
   getAuthStatus(): Promise<AuthStatus>;
   login(token: string): Promise<AuthStatus>;
   logout(): Promise<AuthStatus>;
-  listBoards(): Promise<Board[]>;
-  createBoard(input: { title: string; description?: string; boardType?: BoardType }): Promise<Board>;
-  updateBoard(boardId: string, patch: { title?: string; description?: string }): Promise<Board>;
+  listProjects(): Promise<ListProjectsResponse>;
+  createProject(input: {
+    name: string;
+    description?: string;
+    color?: string | null;
+  }): Promise<Project>;
+  updateProject(
+    projectId: string,
+    patch: { name?: string; description?: string; color?: string | null; sortOrder?: number }
+  ): Promise<Project>;
+  deleteProject(projectId: string, reassignToProjectId?: string): Promise<DeleteProjectResult>;
+  exportProjectJson(projectId: string, includeArchived?: boolean): Promise<ProjectJsonExportResult>;
+  importProjectJson(
+    json: string,
+    options?: ImportProjectJsonOptions
+  ): Promise<ImportProjectJsonResult>;
+  listBoards(options?: ListBoardsOptions): Promise<Board[]>;
+  createBoard(input: {
+    title: string;
+    description?: string;
+    boardType?: BoardType;
+    projectId?: string;
+    isArchived?: boolean;
+  }): Promise<Board>;
+  updateBoard(
+    boardId: string,
+    patch: { title?: string; description?: string; projectId?: string; isArchived?: boolean }
+  ): Promise<Board>;
+  duplicateBoard(boardId: string, options?: DuplicateBoardOptions): Promise<BoardGraph>;
   convertBoardType(
     boardId: string,
     input: { targetType: BoardType; dryRun?: boolean; strategy?: BoardConversionStrategy }
@@ -213,7 +256,10 @@ export interface AriadeckApiClient {
     options?: PngExportApiOptions
   ): Promise<PngExportApiResult>;
   exportBoardJson(boardId: string): Promise<JsonExportResult>;
-  importBoardJson(json: string, titleOverride?: string): Promise<BoardGraph>;
+  importBoardJson(
+    json: string,
+    options?: string | { titleOverride?: string; projectId?: string }
+  ): Promise<BoardGraph>;
   importBoardMermaid(
     mermaid: string,
     options?: MermaidImportOptions
@@ -277,8 +323,55 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
       request<AuthStatus>('/api/auth/logout', {
         method: 'POST',
       }),
-    listBoards: async () => {
-      const data = await request<{ boards: Board[] }>('/api/boards');
+    listProjects: () => request<ListProjectsResponse>('/api/projects'),
+    createProject: async (input) => {
+      const data = await request<{ project: Project }>('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      return data.project;
+    },
+    updateProject: async (projectId, patch) => {
+      const data = await request<{ project: Project }>(
+        `/api/projects/${encodeURIComponent(projectId)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        }
+      );
+      return data.project;
+    },
+    deleteProject: async (projectId, reassignToProjectId) => {
+      const qs = reassignToProjectId
+        ? `?reassignToProjectId=${encodeURIComponent(reassignToProjectId)}`
+        : '';
+      const data = await request<{ result: DeleteProjectResult }>(
+        `/api/projects/${encodeURIComponent(projectId)}${qs}`,
+        { method: 'DELETE' }
+      );
+      return data.result;
+    },
+    exportProjectJson: (projectId, includeArchived = false) =>
+      request<ProjectJsonExportResult>(
+        `/api/projects/${encodeURIComponent(projectId)}/export/json?includeArchived=${String(includeArchived)}`
+      ),
+    importProjectJson: (json, options = {}) =>
+      request<ImportProjectJsonResult>('/api/projects/import/json', {
+        method: 'POST',
+        body: JSON.stringify({ json, ...options }),
+      }),
+    listBoards: async (options = {}) => {
+      const params = new URLSearchParams();
+      if (options.projectId) params.set('projectId', options.projectId);
+      if (options.includeArchived !== undefined) {
+        params.set('includeArchived', String(options.includeArchived));
+      }
+      if (options.boardType) params.set('boardType', options.boardType);
+      if (options.query) params.set('q', options.query);
+      if (options.sortBy) params.set('sortBy', options.sortBy);
+      if (options.sortOrder) params.set('sortOrder', options.sortOrder);
+      const qs = params.toString();
+      const data = await request<{ boards: Board[] }>(`/api/boards${qs ? `?${qs}` : ''}`);
       return data.boards;
     },
     createBoard: async (input) => {
@@ -294,6 +387,16 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
         body: JSON.stringify(patch),
       });
       return data.board;
+    },
+    duplicateBoard: async (boardId, options = {}) => {
+      const data = await request<{ graph: BoardGraph }>(
+        `/api/boards/${encodeURIComponent(boardId)}/duplicate`,
+        {
+          method: 'POST',
+          body: JSON.stringify(options),
+        }
+      );
+      return data.graph;
     },
     deleteBoard: async (boardId) => {
       await request<void>(`/api/boards/${boardId}`, { method: 'DELETE' });
@@ -510,12 +613,17 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
     },
     exportBoardJson: (boardId) =>
       request<JsonExportResult>(`/api/boards/${boardId}/export/json`),
-    importBoardJson: async (json, titleOverride) => {
+    importBoardJson: async (json, titleOrOptions) => {
+      const opts =
+        typeof titleOrOptions === 'string'
+          ? { titleOverride: titleOrOptions }
+          : (titleOrOptions ?? {});
       const data = await request<{ graph: BoardGraph }>('/api/boards/import', {
         method: 'POST',
         body: JSON.stringify({
           json,
-          ...(titleOverride !== undefined ? { titleOverride } : {}),
+          ...(opts.titleOverride !== undefined ? { titleOverride: opts.titleOverride } : {}),
+          ...(opts.projectId !== undefined ? { projectId: opts.projectId } : {}),
         }),
       });
       return data.graph;
@@ -542,6 +650,7 @@ export function createAriadeckApiClient(baseUrl = ''): AriadeckApiClient {
           mermaid,
           ...(options.title !== undefined ? { title: options.title } : {}),
           ...(options.description !== undefined ? { description: options.description } : {}),
+          ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
           ...(options.boardType !== undefined ? { boardType: options.boardType } : {}),
           ...(options.defaultCardType !== undefined
             ? { defaultCardType: options.defaultCardType }

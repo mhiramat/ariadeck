@@ -17,10 +17,12 @@ import {
   LogOut,
   ChevronDown,
 } from 'lucide-react';
-import type { BoardType } from '@ariadeck/core';
-import { useBoardStore } from '../store/useBoardStore.ts';
+import { DEFAULT_PROJECT_ID, type BoardType } from '@ariadeck/core';
+import { getBoardProjectId, useBoardStore } from '../store/useBoardStore.ts';
 
 export function AppHeader() {
+  const projects = useBoardStore((s) => s.projects);
+  const activeProjectId = useBoardStore((s) => s.activeProjectId);
   const boards = useBoardStore((s) => s.boards);
   const activeBoardId = useBoardStore((s) => s.activeBoardId);
   const boardListOpen = useBoardStore((s) => s.boardListOpen);
@@ -31,10 +33,12 @@ export function AppHeader() {
   const authenticated = useBoardStore((s) => s.authenticated);
   const viewMode = useBoardStore((s) => s.viewMode);
   const connectionStatus = useBoardStore((s) => s.connectionStatus);
+  const selectProject = useBoardStore((s) => s.selectProject);
   const selectBoard = useBoardStore((s) => s.selectBoard);
   const createBoard = useBoardStore((s) => s.createBoard);
   const updateBoard = useBoardStore((s) => s.updateBoard);
   const toggleBoardList = useBoardStore((s) => s.toggleBoardList);
+  const setProjectModalOpen = useBoardStore((s) => s.setProjectModalOpen);
   const setConflictModalOpen = useBoardStore((s) => s.setConflictModalOpen);
   const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
   const setImportMermaidModalOpen = useBoardStore((s) => s.setImportMermaidModalOpen);
@@ -56,6 +60,18 @@ export function AppHeader() {
   const activeBoard = boards.find((b) => b.id === activeBoardId) ?? null;
   const activeBoardType: BoardType = activeBoard?.boardType ?? 'flow';
   const isFlatBoard = activeBoardType === 'flat';
+  const activeProject =
+    activeProjectId === 'all'
+      ? null
+      : (projects.find((p) => p.id === activeProjectId) ?? null);
+  const selectableBoards = boards.filter((b) => {
+    if (b.id === activeBoardId) return true;
+    if (b.isArchived) return false;
+    if (activeProjectId === 'all') return true;
+    return getBoardProjectId(b) === activeProjectId;
+  });
+  const countActiveForProject = (projectId: string) =>
+    boards.filter((b) => !b.isArchived && getBoardProjectId(b) === projectId).length;
 
   // Close the brand dropdown menu on outside click or Escape
   useEffect(() => {
@@ -166,7 +182,25 @@ export function AppHeader() {
                   Boards
                 </span>
                 <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                  {boardListOpen ? 'Open' : boards.length}
+                  {boardListOpen ? 'Open' : selectableBoards.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setProjectModalOpen(true);
+                  setMenuOpen(false);
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-800 hover:text-white"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Layers className="h-3.5 w-3.5 text-amber-400" />
+                  Manage Projects...
+                </span>
+                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                  {projects.length}
                 </span>
               </button>
 
@@ -320,21 +354,57 @@ export function AppHeader() {
             </form>
           ) : (
             <>
+              <div className="flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      activeProject?.color ??
+                      (activeProjectId === 'all' ? '#a855f7' : '#64748b'),
+                  }}
+                />
+                <select
+                  aria-label="Select project"
+                  value={activeProjectId}
+                  onChange={(e) => void selectProject(e.target.value)}
+                  className="max-w-[160px] rounded-lg border border-slate-700 bg-slate-800/90 px-2 py-1.5 text-xs font-medium text-slate-200 outline-none focus:border-indigo-500"
+                >
+                  {projects.map((project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name} ({countActiveForProject(project.id)})
+                    </option>
+                  ))}
+                  <option value="all">
+                    All Projects ({boards.filter((b) => !b.isArchived).length})
+                  </option>
+                </select>
+              </div>
+
+              <span className="text-xs text-slate-600">/</span>
+
               <select
                 aria-label="Select board"
                 value={activeBoardId ?? ''}
+                disabled={selectableBoards.length === 0}
                 onChange={(e) => {
                   if (e.target.value) {
                     void selectBoard(e.target.value);
                   }
                 }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-500"
+                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-500 disabled:opacity-50"
               >
-                {boards.map((board) => (
-                  <option key={board.id} value={board.id}>
-                    {board.title}
+                {selectableBoards.length === 0 ? (
+                  <option value="">
+                    No boards in {activeProject?.name ?? DEFAULT_PROJECT_ID}
                   </option>
-                ))}
+                ) : (
+                  selectableBoards.map((board) => (
+                    <option key={board.id} value={board.id}>
+                      {board.isArchived ? `[Archived] ${board.title}` : board.title}
+                    </option>
+                  ))
+                )}
               </select>
 
               {activeBoard && (

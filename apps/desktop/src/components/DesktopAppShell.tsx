@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { FolderPlus, GitBranch, Plus, Upload, X } from 'lucide-react';
 import { useBoardStore, type ToastNotification } from '../store/useBoardStore.ts';
 import { AppHeader } from './AppHeader.tsx';
 import { AuthGate } from './AuthGate.tsx';
@@ -10,6 +10,7 @@ import { GraphCanvas } from './GraphCanvas.tsx';
 import { ImageLightboxModal } from './ImageLightboxModal.tsx';
 import { ImportMermaidModal } from './ImportMermaidModal.tsx';
 import { InspectorPanel } from './InspectorPanel.tsx';
+import { ProjectManagerModal } from './ProjectManagerModal.tsx';
 import { TimelineView } from './TimelineView.tsx';
 
 const TOAST_FADE_DELAY_MS = 4500;
@@ -75,6 +76,19 @@ export function DesktopAppShell() {
   const setExportModalOpen = useBoardStore((s) => s.setExportModalOpen);
   const importMermaidModalOpen = useBoardStore((s) => s.importMermaidModalOpen);
   const setImportMermaidModalOpen = useBoardStore((s) => s.setImportMermaidModalOpen);
+  const projectModalOpen = useBoardStore((s) => s.projectModalOpen);
+  const setProjectModalOpen = useBoardStore((s) => s.setProjectModalOpen);
+  const activeBoardId = useBoardStore((s) => s.activeBoardId);
+  const projects = useBoardStore((s) => s.projects);
+  const activeProjectId = useBoardStore((s) => s.activeProjectId);
+  const createBoard = useBoardStore((s) => s.createBoard);
+  const importJson = useBoardStore((s) => s.importJson);
+  const emptyImportInputRef = useRef<HTMLInputElement>(null);
+
+  const activeProject =
+    activeProjectId === 'all'
+      ? null
+      : (projects.find((p) => p.id === activeProjectId) ?? null);
 
   useEffect(() => {
     void initialize();
@@ -95,6 +109,8 @@ export function DesktopAppShell() {
       if (event.key === 'Escape') {
         if (lightboxState) {
           closeLightbox();
+        } else if (projectModalOpen) {
+          setProjectModalOpen(false);
         } else if (importMermaidModalOpen) {
           setImportMermaidModalOpen(false);
         } else if (exportModalOpen) {
@@ -109,12 +125,22 @@ export function DesktopAppShell() {
   }, [
     lightboxState,
     closeLightbox,
+    projectModalOpen,
+    setProjectModalOpen,
     importMermaidModalOpen,
     setImportMermaidModalOpen,
     exportModalOpen,
     setExportModalOpen,
     selectCard,
   ]);
+
+  const handleEmptyImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    await importJson(text);
+  };
 
   if (authRequired && !authenticated) {
     return <AuthGate />;
@@ -127,9 +153,74 @@ export function DesktopAppShell() {
       <div className="relative flex flex-1 overflow-hidden">
         <BoardListPanel />
 
-        {viewMode === 'graph' ? <GraphCanvas /> : <TimelineView />}
+        {activeBoardId === null ? (
+          <main className="flex flex-1 items-center justify-center p-8">
+            <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-800 bg-slate-900/80 p-6 text-center shadow-2xl">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600/20 text-indigo-400">
+                <FolderPlus className="h-6 w-6" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-bold text-white">
+                  {activeProject
+                    ? `No active boards in "${activeProject.name}"`
+                    : 'No active boards'}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Create a new board or import a board / project JSON bundle to get started.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void createBoard('New Flow Board', '', 'flow')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Flow Board
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void createBoard('New Flat Board', '', 'flat')}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-600/20 px-3 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-600/30"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  New Flat Board
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMermaidModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-indigo-500"
+                >
+                  <GitBranch className="h-3.5 w-3.5 text-emerald-400" />
+                  Import Mermaid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => emptyImportInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-violet-500"
+                >
+                  <Upload className="h-3.5 w-3.5 text-violet-400" />
+                  Import JSON
+                </button>
+                <input
+                  ref={emptyImportInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  aria-label="Import JSON into empty project"
+                  onChange={(e) => void handleEmptyImportFile(e)}
+                  className="hidden"
+                />
+              </div>
+            </div>
+          </main>
+        ) : viewMode === 'graph' ? (
+          <GraphCanvas />
+        ) : (
+          <TimelineView />
+        )}
 
         <InspectorPanel />
+        <ProjectManagerModal />
         <ConflictResolverModal />
         <ExportBoardModal />
         <ImportMermaidModal />
