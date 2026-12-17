@@ -33,6 +33,8 @@ export interface MermaidImportOptions {
   title?: string;
   /** Optional description when creating a new board. */
   description?: string;
+  /** Target project ID when creating a new board (defaults to 'default'). */
+  projectId?: string;
   /** Target board type when creating a new board: 'auto' (default), 'flow', or 'flat'. */
   boardType?: MermaidImportBoardTypeOption;
   /** Existing board ID to append imported cards and edges into instead of creating a new board. */

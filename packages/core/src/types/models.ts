@@ -17,7 +17,23 @@ export type AssetSyncStatus =
   | 'downloading'
   | 'missing_remote';
 
-export type SyncOutboxEntityType = 'board' | 'card' | 'edge' | 'attachment';
+export type BoardSortBy = 'updatedAt' | 'createdAt' | 'title';
+export type SortOrder = 'asc' | 'desc';
+
+export const DEFAULT_PROJECT_ID = 'default';
+export const DEFAULT_PROJECT_NAME = 'Default';
+export const PROJECT_COLOR_PRESETS = [
+  '#6366f1',
+  '#10b981',
+  '#f59e0b',
+  '#f43f5e',
+  '#0ea5e9',
+  '#8b5cf6',
+  '#14b8a6',
+  '#64748b',
+] as const;
+
+export type SyncOutboxEntityType = 'project' | 'board' | 'card' | 'edge' | 'attachment';
 export type SyncOutboxOperation = 'create' | 'update' | 'delete' | 'split' | 'merge';
 export type ConflictType = 'content_collision' | 'cyclic_edge' | 'deleted_target_edit';
 
@@ -34,13 +50,26 @@ export interface SyncMetadata {
 }
 
 /**
+ * Organizational grouping of boards representing a project or repository.
+ */
+export interface Project extends SyncMetadata {
+  id: string;
+  name: string;
+  description: string;
+  color?: string | null;
+  sortOrder?: number;
+}
+
+/**
  * Workspace representing a project, task board, or story plot.
  */
 export interface Board extends SyncMetadata {
   id: string;
+  projectId?: string;
   title: string;
   description: string;
   boardType?: BoardType;
+  isArchived?: boolean;
 }
 
 /**
@@ -157,16 +186,59 @@ export interface MutationContext {
   deviceId?: string;
 }
 
+export interface CreateProjectInput {
+  id?: string;
+  name: string;
+  description?: string;
+  color?: string | null;
+  sortOrder?: number;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  description?: string;
+  color?: string | null;
+  sortOrder?: number;
+}
+
+export interface DeleteProjectOptions {
+  reassignToProjectId?: string;
+}
+
+export interface DeleteProjectResult {
+  deletedProjectId: string;
+  reassignedToProjectId: string;
+  reassignedBoardIds: string[];
+}
+
+export interface ListBoardsOptions {
+  projectId?: string;
+  includeArchived?: boolean;
+  boardType?: BoardType;
+  query?: string;
+  sortBy?: BoardSortBy;
+  sortOrder?: SortOrder;
+}
+
+export interface DuplicateBoardOptions {
+  title?: string;
+  projectId?: string;
+}
+
 export interface CreateBoardInput {
   id?: string;
+  projectId?: string;
   title: string;
   description?: string;
   boardType?: BoardType;
+  isArchived?: boolean;
 }
 
 export interface UpdateBoardInput {
+  projectId?: string;
   title?: string;
   description?: string;
+  isArchived?: boolean;
 }
 
 export interface ConnectCardsOptions {

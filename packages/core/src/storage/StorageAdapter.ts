@@ -4,6 +4,7 @@ import type {
   CardAttachment,
   ConflictRecord,
   Edge,
+  Project,
   SyncOutboxEntry,
 } from '../types/models.js';
 
@@ -42,6 +43,11 @@ export interface StorageAdapter {
    * Executes an operation atomically inside a transaction, rolling back on error.
    */
   runInTransaction<T>(fn: () => Promise<T>): Promise<T>;
+
+  // Projects
+  listProjects(includeDeleted?: boolean): Promise<Project[]>;
+  getProject(projectId: string, includeDeleted?: boolean): Promise<Project | null>;
+  saveProject(project: Project): Promise<void>;
 
   // Boards
   listBoards(includeDeleted?: boolean): Promise<Board[]>;

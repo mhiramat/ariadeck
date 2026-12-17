@@ -79,6 +79,7 @@ export interface BoardJsonExport {
     title: string;
     description: string;
     boardType?: BoardType;
+    isArchived?: boolean;
   };
   cards: BoardJsonCard[];
   edges: BoardJsonEdge[];
@@ -93,6 +94,7 @@ export interface JsonExportResult {
 
 export interface ImportBoardOptions {
   titleOverride?: string;
+  projectId?: string;
 }
 
 /**
@@ -117,6 +119,7 @@ export function renderBoardGraphToJson(
       title: graph.board.title,
       description: graph.board.description,
       boardType: graph.board.boardType ?? 'flow',
+      ...(graph.board.isArchived ? { isArchived: true } : {}),
     },
     cards: graph.cards.map((c) => ({
       id: c.id,
@@ -197,6 +200,7 @@ export function parseAndValidateBoardJson(input: string | unknown): BoardJsonExp
   let boardTitle = '';
   let boardDescription = '';
   let boardType: BoardType = 'flow';
+  let boardIsArchived: boolean | undefined;
   if (!isPlainObject(raw.board)) {
     errors.push('board: must be an object.');
   } else {
@@ -218,6 +222,13 @@ export function parseAndValidateBoardJson(input: string | unknown): BoardJsonExp
         errors.push(`board.boardType: invalid value "${String(raw.board.boardType)}".`);
       } else {
         boardType = raw.board.boardType as BoardType;
+      }
+    }
+    if (raw.board.isArchived !== undefined) {
+      if (typeof raw.board.isArchived !== 'boolean') {
+        errors.push('board.isArchived: must be a boolean.');
+      } else if (raw.board.isArchived) {
+        boardIsArchived = true;
       }
     }
   }
@@ -511,6 +522,7 @@ export function parseAndValidateBoardJson(input: string | unknown): BoardJsonExp
       title: boardTitle,
       description: boardDescription,
       boardType,
+      ...(boardIsArchived ? { isArchived: true } : {}),
     },
     cards,
     edges,

@@ -14,6 +14,7 @@ export * from './export/mermaidImport.js';
 export * from './export/graphvizExport.js';
 export * from './export/svgExport.js';
 export * from './export/jsonExportImport.js';
+export * from './export/projectJsonExportImport.js';
 export * from './sync/RemoteSyncAdapter.js';
 export * from './sync/GoogleDriveSyncAdapter.js';
 export * from './sync/BoardSyncEngine.js';

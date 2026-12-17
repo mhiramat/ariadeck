@@ -1,13 +1,27 @@
 /**
  * Idempotent SQLite DDL statements matching DESIGN_SPEC.md, DESIGN_PHASE2.md,
- * and DESIGN_PHASE3.md (schema v3).
+ * DESIGN_PHASE3.md, and DESIGN_PROJECTS.md (schema v5).
  */
 export const SCHEMA_DDL_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    color TEXT,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by_device_id TEXT NOT NULL,
+    version INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT
+  )`,
   `CREATE TABLE IF NOT EXISTS boards (
     id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL DEFAULT 'default',
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     board_type TEXT NOT NULL DEFAULT 'flow' CHECK (board_type IN ('flow', 'flat')),
+    is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     updated_by_device_id TEXT NOT NULL,
@@ -139,4 +153,13 @@ export const SCHEMA_V3_INDEX_STATEMENTS: readonly string[] = [
     WHERE deleted_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS idx_card_attachments_sha256
     ON card_attachments (sha256)`,
+];
+
+/**
+ * Post-migration v5 board project/archive indexes (created after v4 -> v5 column migration runs).
+ */
+export const SCHEMA_V5_INDEX_STATEMENTS: readonly string[] = [
+  `CREATE INDEX IF NOT EXISTS idx_boards_project_active
+    ON boards (project_id, is_archived)
+    WHERE deleted_at IS NULL`,
 ];

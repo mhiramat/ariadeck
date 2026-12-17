@@ -1,28 +1,32 @@
 import Database from 'better-sqlite3';
-import type {
-  AssetSyncStatus,
-  AttachmentKind,
-  Board,
-  BoardType,
-  Card,
-  CardAttachment,
-  CardDisplayMode,
-  CardStatus,
-  CardType,
-  ConflictRecord,
-  ConflictType,
-  Edge,
-  EdgeDirection,
-  EdgeStyleVariant,
-  RelationType,
-  SyncOutboxEntityType,
-  SyncOutboxEntry,
-  SyncOutboxOperation,
+import {
+  DEFAULT_PROJECT_ID,
+  DEFAULT_PROJECT_NAME,
+  type AssetSyncStatus,
+  type AttachmentKind,
+  type Board,
+  type BoardType,
+  type Card,
+  type CardAttachment,
+  type CardDisplayMode,
+  type CardStatus,
+  type CardType,
+  type ConflictRecord,
+  type ConflictType,
+  type Edge,
+  type EdgeDirection,
+  type EdgeStyleVariant,
+  type Project,
+  type RelationType,
+  type SyncOutboxEntityType,
+  type SyncOutboxEntry,
+  type SyncOutboxOperation,
 } from '../types/models.js';
 import {
   SCHEMA_DDL_STATEMENTS,
   SCHEMA_V2_INDEX_STATEMENTS,
   SCHEMA_V3_INDEX_STATEMENTS,
+  SCHEMA_V5_INDEX_STATEMENTS,
 } from './schema.js';
 import type {
   ExternalChangeSource,
@@ -30,11 +34,26 @@ import type {
   StorageAdapter,
 } from './StorageAdapter.js';
 
+interface ProjectRow {
+  id: string;
+  name: string;
+  description: string;
+  color: string | null;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  updated_by_device_id: string;
+  version: number;
+  deleted_at: string | null;
+}
+
 interface BoardRow {
   id: string;
+  project_id?: string | null;
   title: string;
   description: string;
   board_type?: string;
+  is_archived?: number;
   created_at: string;
   updated_at: string;
   updated_by_device_id: string;
@@ -135,12 +154,31 @@ interface ConflictRow {
   created_at: string;
 }
 
-function mapBoardRow(row: BoardRow): Board {
+function mapProjectRow(row: ProjectRow): Project {
   return {
     id: row.id,
+    name: row.name,
+    description: row.description,
+    color: row.color ?? null,
+    sortOrder: row.sort_order ?? 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    updatedByDeviceId: row.updated_by_device_id,
+    version: row.version,
+    deletedAt: row.deleted_at,
+  };
+}
+
+function mapBoardRow(row: BoardRow): Board {
+  const normalizedProjectId =
+    row.project_id && row.project_id.trim() ? row.project_id.trim() : DEFAULT_PROJECT_ID;
+  return {
+    id: row.id,
+    projectId: normalizedProjectId,
     title: row.title,
     description: row.description,
     boardType: (row.board_type === 'flat' ? 'flat' : 'flow') as BoardType,
+    isArchived: row.is_archived === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     updatedByDeviceId: row.updated_by_device_id,
@@ -425,6 +463,44 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     }
   }
 
+  private migrateSchemaV4ToV5(db: Database.Database): void {
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO projects (
+        id, name, description, color, sort_order,
+        created_at, updated_at, updated_by_device_id, version, deleted_at
+      ) VALUES (?, ?, ?, NULL, 0, ?, ?, 'system', 1, NULL)`
+    ).run(
+      DEFAULT_PROJECT_ID,
+      DEFAULT_PROJECT_NAME,
+      'Default project for Ariadeck boards.',
+      nowIso,
+      nowIso
+    );
+
+    const boardCols = new Set(
+      (db.prepare('PRAGMA table_info(boards)').all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!boardCols.has('project_id')) {
+      db.exec(`ALTER TABLE boards ADD COLUMN project_id TEXT NOT NULL DEFAULT 'default'`);
+    }
+    if (!boardCols.has('is_archived')) {
+      db.exec(
+        'ALTER TABLE boards ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1))'
+      );
+    }
+
+    db.prepare(
+      `UPDATE boards SET project_id = ? WHERE project_id IS NULL OR TRIM(project_id) = ''`
+    ).run(DEFAULT_PROJECT_ID);
+
+    for (const idxSql of SCHEMA_V5_INDEX_STATEMENTS) {
+      db.exec(idxSql);
+    }
+  }
+
   async initialize(): Promise<void> {
     if (this.db) {
       return;
@@ -439,6 +515,7 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     this.migrateSchemaV1ToV2(db);
     this.migrateSchemaV2ToV3(db);
     this.migrateSchemaV3ToV4(db);
+    this.migrateSchemaV4ToV5(db);
     this.db = db;
   }
 
@@ -483,6 +560,51 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
     }
   }
 
+  async listProjects(includeDeleted = false): Promise<Project[]> {
+    const db = this.getDb();
+    const orderClause = `ORDER BY CASE WHEN id = 'default' THEN 0 ELSE 1 END, sort_order ASC, created_at ASC`;
+    const sql = includeDeleted
+      ? `SELECT * FROM projects ${orderClause}`
+      : `SELECT * FROM projects WHERE deleted_at IS NULL ${orderClause}`;
+    const rows = db.prepare(sql).all() as ProjectRow[];
+    return rows.map(mapProjectRow);
+  }
+
+  async getProject(projectId: string, includeDeleted = false): Promise<Project | null> {
+    const db = this.getDb();
+    const sql = includeDeleted
+      ? 'SELECT * FROM projects WHERE id = ?'
+      : 'SELECT * FROM projects WHERE id = ? AND deleted_at IS NULL';
+    const row = db.prepare(sql).get(projectId) as ProjectRow | undefined;
+    return row ? mapProjectRow(row) : null;
+  }
+
+  async saveProject(project: Project): Promise<void> {
+    const db = this.getDb();
+    db.prepare(
+      `INSERT INTO projects (
+        id, name, description, color, sort_order,
+        created_at, updated_at, updated_by_device_id, version, deleted_at
+      ) VALUES (
+        @id, @name, @description, @color, @sortOrder,
+        @createdAt, @updatedAt, @updatedByDeviceId, @version, @deletedAt
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        description = excluded.description,
+        color = excluded.color,
+        sort_order = excluded.sort_order,
+        updated_at = excluded.updated_at,
+        updated_by_device_id = excluded.updated_by_device_id,
+        version = excluded.version,
+        deleted_at = excluded.deleted_at`
+    ).run({
+      ...project,
+      color: project.color ?? null,
+      sortOrder: project.sortOrder ?? 0,
+    });
+  }
+
   async listBoards(includeDeleted = false): Promise<Board[]> {
     const db = this.getDb();
     const sql = includeDeleted
@@ -503,23 +625,31 @@ export class SqliteStorageAdapter implements StorageAdapter, ExternalChangeSourc
 
   async saveBoard(board: Board): Promise<void> {
     const db = this.getDb();
+    const normalizedProjectId =
+      board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID;
     db.prepare(
       `INSERT INTO boards (
-        id, title, description, board_type, created_at, updated_at, updated_by_device_id, version, deleted_at
+        id, project_id, title, description, board_type, is_archived,
+        created_at, updated_at, updated_by_device_id, version, deleted_at
       ) VALUES (
-        @id, @title, @description, @boardType, @createdAt, @updatedAt, @updatedByDeviceId, @version, @deletedAt
+        @id, @projectId, @title, @description, @boardType, @isArchivedInt,
+        @createdAt, @updatedAt, @updatedByDeviceId, @version, @deletedAt
       )
       ON CONFLICT(id) DO UPDATE SET
+        project_id = excluded.project_id,
         title = excluded.title,
         description = excluded.description,
         board_type = excluded.board_type,
+        is_archived = excluded.is_archived,
         updated_at = excluded.updated_at,
         updated_by_device_id = excluded.updated_by_device_id,
         version = excluded.version,
         deleted_at = excluded.deleted_at`
     ).run({
       ...board,
+      projectId: normalizedProjectId,
       boardType: board.boardType ?? 'flow',
+      isArchivedInt: board.isArchived ? 1 : 0,
     });
   }
 

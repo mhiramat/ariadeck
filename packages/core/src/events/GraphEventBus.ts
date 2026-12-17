@@ -1,4 +1,7 @@
 export type GraphEventType =
+  | 'project:created'
+  | 'project:updated'
+  | 'project:deleted'
   | 'board:created'
   | 'board:updated'
   | 'board:deleted'

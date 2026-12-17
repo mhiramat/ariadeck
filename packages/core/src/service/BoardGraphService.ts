@@ -46,36 +46,55 @@ import {
   type ImportBoardOptions,
   type JsonExportResult,
 } from '../export/jsonExportImport.js';
-import type {
-  Board,
-  BoardConversionAnalysis,
-  BoardConversionStrategy,
-  BoardGraph,
-  BoardType,
-  Card,
-  CardAttachment,
-  CardDisplayMode,
-  ConnectCardsOptions,
-  CreateAttachmentInput,
-  CreateBoardInput,
-  CreateCardInput,
-  Edge,
-  EdgeDirection,
-  EdgeStyleVariant,
-  InsertIntermediateCardInput,
-  MergeCardsParams,
-  MutationContext,
-  RelationType,
-  SplitCardParams,
-  SplitCardResult,
-  SplitEdgeInheritance,
-  SyncOutboxEntityType,
-  SyncOutboxOperation,
-  TimelineSortResult,
-  UpdateBoardInput,
-  UpdateCardInput,
-  UpdateEdgeInput,
+import {
+  parseAndValidateProjectJson,
+  renderProjectToJson,
+  type ExportProjectJsonOptions,
+  type ImportProjectJsonOptions,
+  type ImportProjectJsonResult,
+  type ProjectJsonExportResult,
+} from '../export/projectJsonExportImport.js';
+import {
+  DEFAULT_PROJECT_ID,
+  DEFAULT_PROJECT_NAME,
+  type Board,
+  type BoardConversionAnalysis,
+  type BoardConversionStrategy,
+  type BoardGraph,
+  type BoardType,
+  type Card,
+  type CardAttachment,
+  type CardDisplayMode,
+  type ConnectCardsOptions,
+  type CreateAttachmentInput,
+  type CreateBoardInput,
+  type CreateCardInput,
+  type CreateProjectInput,
+  type DeleteProjectOptions,
+  type DeleteProjectResult,
+  type DuplicateBoardOptions,
+  type Edge,
+  type EdgeDirection,
+  type EdgeStyleVariant,
+  type InsertIntermediateCardInput,
+  type ListBoardsOptions,
+  type MergeCardsParams,
+  type MutationContext,
+  type Project,
+  type RelationType,
+  type SplitCardParams,
+  type SplitCardResult,
+  type SplitEdgeInheritance,
+  type SyncOutboxEntityType,
+  type SyncOutboxOperation,
+  type TimelineSortResult,
+  type UpdateBoardInput,
+  type UpdateCardInput,
+  type UpdateEdgeInput,
+  type UpdateProjectInput,
 } from '../types/models.js';
+
+const HEX_COLOR_PATTERN = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 export interface BoardGraphServiceOptions {
   deviceId?: string;
@@ -158,11 +177,252 @@ export class BoardGraphService {
   }
 
   // ---------------------------------------------------------------------------
+  // Project operations
+  // ---------------------------------------------------------------------------
+
+  protected validateProjectColor(color?: string | null): string | null {
+    if (color === undefined || color === null || color === '') {
+      return null;
+    }
+    const trimmed = color.trim();
+    if (!HEX_COLOR_PATTERN.test(trimmed)) {
+      throw new ValidationError(
+        `Invalid project color "${color}". Expected hex format #RGB or #RRGGBB.`
+      );
+    }
+    return trimmed;
+  }
+
+  protected async ensureDefaultProject(ctx?: MutationContext): Promise<Project> {
+    const existing = await this.storage.getProject(DEFAULT_PROJECT_ID, true);
+    if (existing) {
+      if (existing.deletedAt === null) {
+        return existing;
+      }
+      const timestamp = this.now();
+      const restored: Project = {
+        ...existing,
+        deletedAt: null,
+        updatedAt: timestamp,
+        updatedByDeviceId: this.resolveDeviceId(ctx),
+        version: existing.version + 1,
+      };
+      await this.storage.saveProject(restored);
+      return restored;
+    }
+
+    const timestamp = this.now();
+    const defaultProject: Project = {
+      id: DEFAULT_PROJECT_ID,
+      name: DEFAULT_PROJECT_NAME,
+      description: 'Default project for Ariadeck boards.',
+      color: null,
+      sortOrder: 0,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      updatedByDeviceId: this.resolveDeviceId(ctx),
+      version: 1,
+      deletedAt: null,
+    };
+    await this.storage.saveProject(defaultProject);
+    return defaultProject;
+  }
+
+  async listProjects(): Promise<Project[]> {
+    await this.ensureDefaultProject();
+    return this.storage.listProjects(false);
+  }
+
+  async getProject(projectId: string): Promise<Project> {
+    if (projectId === DEFAULT_PROJECT_ID) {
+      return this.ensureDefaultProject();
+    }
+    const project = await this.storage.getProject(projectId, false);
+    if (!project) {
+      throw new NotFoundError('Project', projectId);
+    }
+    return project;
+  }
+
+  async createProject(input: CreateProjectInput, ctx?: MutationContext): Promise<Project> {
+    const name = input.name.trim();
+    if (!name) {
+      throw new ValidationError('Project name must not be empty.');
+    }
+
+    const color = this.validateProjectColor(input.color);
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+    const project: Project = {
+      id: input.id ?? this.generateId(),
+      name,
+      description: input.description ?? '',
+      color,
+      sortOrder: input.sortOrder ?? 0,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: 1,
+      deletedAt: null,
+    };
+
+    await this.storage.runInTransaction(async () => {
+      await this.storage.saveProject(project);
+      await this.recordOutbox('project', project.id, '', 'create', project, timestamp);
+    });
+
+    this.emitEvent('project:created', '', [project.id], deviceId, timestamp);
+    return project;
+  }
+
+  async updateProject(
+    projectId: string,
+    patch: UpdateProjectInput,
+    ctx?: MutationContext
+  ): Promise<Project> {
+    const existing = await this.getProject(projectId);
+    const nextName = patch.name !== undefined ? patch.name.trim() : existing.name;
+    if (!nextName) {
+      throw new ValidationError('Project name must not be empty.');
+    }
+
+    const nextColor =
+      patch.color !== undefined ? this.validateProjectColor(patch.color) : (existing.color ?? null);
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+    const updated: Project = {
+      ...existing,
+      name: nextName,
+      description: patch.description ?? existing.description,
+      color: nextColor,
+      sortOrder: patch.sortOrder ?? existing.sortOrder ?? 0,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: existing.version + 1,
+    };
+
+    await this.storage.runInTransaction(async () => {
+      await this.storage.saveProject(updated);
+      await this.recordOutbox('project', updated.id, '', 'update', updated, timestamp);
+    });
+
+    this.emitEvent('project:updated', '', [updated.id], deviceId, timestamp);
+    return updated;
+  }
+
+  async deleteProject(
+    projectId: string,
+    options: DeleteProjectOptions = {},
+    ctx?: MutationContext
+  ): Promise<DeleteProjectResult> {
+    if (projectId === DEFAULT_PROJECT_ID) {
+      throw new ValidationError('The default project cannot be deleted.');
+    }
+
+    const existing = await this.getProject(projectId);
+    const reassignToProjectId = options.reassignToProjectId?.trim() || DEFAULT_PROJECT_ID;
+    if (reassignToProjectId === projectId) {
+      throw new ValidationError('Cannot reassign boards to the project being deleted.');
+    }
+    await this.getProject(reassignToProjectId);
+
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+    const deleted: Project = {
+      ...existing,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: existing.version + 1,
+      deletedAt: timestamp,
+    };
+
+    const allBoards = await this.storage.listBoards(false);
+    const boardsToReassign = allBoards.filter(
+      (b) => (b.projectId ?? DEFAULT_PROJECT_ID) === projectId
+    );
+    const reassignedBoards: Board[] = boardsToReassign.map((b) => ({
+      ...b,
+      projectId: reassignToProjectId,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: b.version + 1,
+    }));
+
+    await this.storage.runInTransaction(async () => {
+      for (const board of reassignedBoards) {
+        await this.storage.saveBoard(board);
+        await this.recordOutbox('board', board.id, board.id, 'update', board, timestamp);
+      }
+      await this.storage.saveProject(deleted);
+      await this.recordOutbox('project', deleted.id, '', 'delete', deleted, timestamp);
+    });
+
+    for (const board of reassignedBoards) {
+      this.emitEvent('board:updated', board.id, [board.id], deviceId, timestamp);
+    }
+    this.emitEvent('project:deleted', '', [deleted.id], deviceId, timestamp);
+
+    return {
+      deletedProjectId: projectId,
+      reassignedToProjectId: reassignToProjectId,
+      reassignedBoardIds: reassignedBoards.map((b) => b.id),
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Board operations
   // ---------------------------------------------------------------------------
 
-  async listBoards(): Promise<Board[]> {
-    return this.storage.listBoards(false);
+  async listBoards(options: ListBoardsOptions = {}): Promise<Board[]> {
+    const rawBoards = await this.storage.listBoards(false);
+    const includeArchived = Boolean(options.includeArchived);
+    const normalizedQuery = options.query?.trim().toLowerCase() ?? '';
+    const sortBy = options.sortBy ?? 'createdAt';
+    const sortOrder = options.sortOrder ?? 'asc';
+    const direction = sortOrder === 'desc' ? -1 : 1;
+
+    const normalized = rawBoards.map((b) => ({
+      ...b,
+      projectId: b.projectId && b.projectId.trim() ? b.projectId.trim() : DEFAULT_PROJECT_ID,
+      isArchived: Boolean(b.isArchived),
+    }));
+
+    const filtered = normalized.filter((board) => {
+      if (!includeArchived && board.isArchived) {
+        return false;
+      }
+      if (options.projectId && board.projectId !== options.projectId) {
+        return false;
+      }
+      if (options.boardType && (board.boardType ?? 'flow') !== options.boardType) {
+        return false;
+      }
+      if (normalizedQuery) {
+        const matchesTitle = board.title.toLowerCase().includes(normalizedQuery);
+        const matchesDesc = board.description.toLowerCase().includes(normalizedQuery);
+        if (!matchesTitle && !matchesDesc) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'title') {
+        cmp = a.title.localeCompare(b.title);
+      } else if (sortBy === 'updatedAt') {
+        cmp = a.updatedAt.localeCompare(b.updatedAt);
+      } else {
+        cmp = a.createdAt.localeCompare(b.createdAt);
+      }
+      if (cmp === 0) {
+        cmp = a.createdAt.localeCompare(b.createdAt);
+      }
+      return cmp * direction;
+    });
+
+    return filtered;
   }
 
   async getBoard(boardId: string): Promise<Board> {
@@ -170,7 +430,12 @@ export class BoardGraphService {
     if (!board) {
       throw new NotFoundError('Board', boardId);
     }
-    return board;
+    return {
+      ...board,
+      projectId:
+        board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID,
+      isArchived: Boolean(board.isArchived),
+    };
   }
 
   async createBoard(input: CreateBoardInput, ctx?: MutationContext): Promise<Board> {
@@ -179,13 +444,18 @@ export class BoardGraphService {
       throw new ValidationError('Board title must not be empty.');
     }
 
+    const projectId = input.projectId?.trim() || DEFAULT_PROJECT_ID;
+    await this.getProject(projectId);
+
     const timestamp = this.now();
     const deviceId = this.resolveDeviceId(ctx);
     const board: Board = {
       id: input.id ?? this.generateId(),
+      projectId,
       title,
       description: input.description ?? '',
       boardType: input.boardType ?? 'flow',
+      isArchived: Boolean(input.isArchived),
       createdAt: timestamp,
       updatedAt: timestamp,
       updatedByDeviceId: deviceId,
@@ -213,12 +483,20 @@ export class BoardGraphService {
       throw new ValidationError('Board title must not be empty.');
     }
 
+    let nextProjectId = existing.projectId ?? DEFAULT_PROJECT_ID;
+    if (patch.projectId !== undefined) {
+      nextProjectId = patch.projectId.trim() || DEFAULT_PROJECT_ID;
+      await this.getProject(nextProjectId);
+    }
+
     const timestamp = this.now();
     const deviceId = this.resolveDeviceId(ctx);
     const updated: Board = {
       ...existing,
+      projectId: nextProjectId,
       title: nextTitle,
       description: patch.description ?? existing.description,
+      isArchived: patch.isArchived ?? Boolean(existing.isArchived),
       updatedAt: timestamp,
       updatedByDeviceId: deviceId,
       version: existing.version + 1,
@@ -231,6 +509,154 @@ export class BoardGraphService {
 
     this.emitEvent('board:updated', updated.id, [updated.id], deviceId, timestamp);
     return updated;
+  }
+
+  async moveBoardToProject(
+    boardId: string,
+    targetProjectId: string,
+    ctx?: MutationContext
+  ): Promise<Board> {
+    return this.updateBoard(boardId, { projectId: targetProjectId }, ctx);
+  }
+
+  async archiveBoard(
+    boardId: string,
+    archived = true,
+    ctx?: MutationContext
+  ): Promise<Board> {
+    return this.updateBoard(boardId, { isArchived: archived }, ctx);
+  }
+
+  async duplicateBoard(
+    boardId: string,
+    options: DuplicateBoardOptions = {},
+    ctx?: MutationContext
+  ): Promise<BoardGraph> {
+    const sourceGraph = await this.getBoardGraph(boardId);
+    const targetProjectId =
+      options.projectId?.trim() || sourceGraph.board.projectId || DEFAULT_PROJECT_ID;
+    await this.getProject(targetProjectId);
+
+    const title = (options.title ?? `${sourceGraph.board.title} (Copy)`).trim();
+    if (!title) {
+      throw new ValidationError('Duplicated board title must not be empty.');
+    }
+
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+    const newBoardId = this.generateId();
+
+    const board: Board = {
+      id: newBoardId,
+      projectId: targetProjectId,
+      title,
+      description: sourceGraph.board.description,
+      boardType: sourceGraph.board.boardType ?? 'flow',
+      isArchived: false,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      updatedByDeviceId: deviceId,
+      version: 1,
+      deletedAt: null,
+    };
+
+    const cardIdMap = new Map<string, string>();
+    const createdCards: Card[] = sourceGraph.cards.map((src) => {
+      const newCardId = this.generateId();
+      cardIdMap.set(src.id, newCardId);
+      return {
+        id: newCardId,
+        boardId: newBoardId,
+        title: src.title,
+        content: src.content,
+        cardType: src.cardType,
+        displayMode: src.displayMode ?? 'standard',
+        status: src.status,
+        tags: [...src.tags],
+        posX: src.posX,
+        posY: src.posY,
+        isPinned: Boolean(src.isPinned),
+        timelineOrder: src.timelineOrder,
+        startAt: src.startAt,
+        endAt: src.endAt,
+        splitFromCardId: null,
+        mergedFromCardIds: null,
+        replacedByCardIds: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      };
+    });
+
+    const createdEdges: Edge[] = sourceGraph.edges
+      .filter((e) => cardIdMap.has(e.sourceCardId) && cardIdMap.has(e.targetCardId))
+      .map((src) => ({
+        id: this.generateId(),
+        boardId: newBoardId,
+        sourceCardId: cardIdMap.get(src.sourceCardId)!,
+        targetCardId: cardIdMap.get(src.targetCardId)!,
+        relationType: src.relationType,
+        direction: src.direction ?? 'directed',
+        ...(src.label !== undefined ? { label: src.label } : {}),
+        styleVariant: src.styleVariant ?? 'solid',
+        color: src.color ?? null,
+        isConflicted: Boolean(src.isConflicted),
+        conflictReason: src.conflictReason ?? null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      }));
+
+    const createdAttachments: CardAttachment[] = sourceGraph.attachments
+      .filter((a) => cardIdMap.has(a.cardId))
+      .map((src) => ({
+        id: this.generateId(),
+        cardId: cardIdMap.get(src.cardId)!,
+        boardId: newBoardId,
+        kind: src.kind,
+        localUri: src.localUri,
+        remoteFileId: null,
+        mimeType: src.mimeType,
+        fileSize: src.fileSize,
+        sha256: src.sha256 ?? null,
+        width: src.width ?? null,
+        height: src.height ?? null,
+        thumbnailUri: src.thumbnailUri ?? null,
+        caption: src.caption ?? null,
+        isCover: Boolean(src.isCover),
+        sortOrder: src.sortOrder ?? 0,
+        durationMs: src.durationMs,
+        transcript: src.transcript,
+        syncStatus: 'local_only',
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      }));
+
+    await this.storage.runInTransaction(async () => {
+      await this.persistBoardGraphEntities({
+        board,
+        cards: createdCards,
+        edges: createdEdges,
+        attachments: createdAttachments,
+        timestamp,
+      });
+    });
+
+    this.emitEvent('board:created', board.id, [board.id], deviceId, timestamp);
+
+    return {
+      board,
+      cards: createdCards,
+      edges: createdEdges,
+      attachments: createdAttachments,
+    };
   }
 
   async deleteBoard(boardId: string, ctx?: MutationContext): Promise<void> {
@@ -1538,30 +1964,35 @@ export class BoardGraphService {
     return renderBoardGraphToJson(graph, this.now());
   }
 
-  /**
-   * Validates and imports a versioned ariadeck-board v1 JSON payload as a new
-   * board with freshly remapped UUIDs inside a single atomic transaction.
-   */
-  async importBoardFromJson(
-    input: string | BoardJsonExport | unknown,
-    options: ImportBoardOptions = {},
-    ctx?: MutationContext
-  ): Promise<BoardGraph> {
-    const validated = parseAndValidateBoardJson(input);
+  private buildBoardGraphEntitiesFromJsonExport(
+    validated: BoardJsonExport,
+    options: {
+      projectId: string;
+      titleOverride?: string;
+      timestamp: string;
+      deviceId: string;
+    }
+  ): {
+    board: Board;
+    cards: Card[];
+    edges: Edge[];
+    attachments: CardAttachment[];
+  } {
     const title = (options.titleOverride ?? validated.board.title).trim();
     if (!title) {
       throw new ValidationError('Imported board title must not be empty.');
     }
 
-    const timestamp = this.now();
-    const deviceId = this.resolveDeviceId(ctx);
+    const { timestamp, deviceId, projectId } = options;
     const newBoardId = this.generateId();
 
     const board: Board = {
       id: newBoardId,
+      projectId,
       title,
       description: validated.board.description,
       boardType: validated.board.boardType ?? 'flow',
+      isArchived: Boolean(validated.board.isArchived),
       createdAt: timestamp,
       updatedAt: timestamp,
       updatedByDeviceId: deviceId,
@@ -1570,7 +2001,7 @@ export class BoardGraphService {
     };
 
     const cardIdMap = new Map<string, string>();
-    const createdCards: Card[] = validated.cards.map((src) => {
+    const cards: Card[] = validated.cards.map((src) => {
       const newCardId = this.generateId();
       cardIdMap.set(src.id, newCardId);
       return {
@@ -1599,7 +2030,7 @@ export class BoardGraphService {
       };
     });
 
-    const createdEdges: Edge[] = validated.edges.map((src) => {
+    const edges: Edge[] = validated.edges.map((src) => {
       const direction = src.direction ?? 'directed';
       const canonical = canonicalizeEdgeEndpoints(
         cardIdMap.get(src.sourceCardId)!,
@@ -1627,7 +2058,7 @@ export class BoardGraphService {
       };
     });
 
-    const createdAttachments: CardAttachment[] = validated.attachments.map((src) => ({
+    const attachments: CardAttachment[] = validated.attachments.map((src) => ({
       id: this.generateId(),
       cardId: cardIdMap.get(src.cardId)!,
       boardId: newBoardId,
@@ -1646,40 +2077,192 @@ export class BoardGraphService {
       deletedAt: null,
     }));
 
+    return { board, cards, edges, attachments };
+  }
+
+  private async persistBoardGraphEntities(params: {
+    board: Board;
+    cards: Card[];
+    edges: Edge[];
+    attachments: CardAttachment[];
+    timestamp: string;
+  }): Promise<void> {
+    const { board, cards, edges, attachments, timestamp } = params;
+    await this.storage.saveBoard(board);
+    await this.recordOutbox('board', board.id, board.id, 'create', board, timestamp);
+
+    for (const card of cards) {
+      await this.storage.saveCard(card);
+      await this.recordOutbox('card', card.id, board.id, 'create', card, timestamp);
+    }
+
+    for (const edge of edges) {
+      await this.storage.saveEdge(edge);
+      await this.recordOutbox('edge', edge.id, board.id, 'create', edge, timestamp);
+    }
+
+    for (const attachment of attachments) {
+      await this.storage.saveAttachment(attachment);
+      await this.recordOutbox(
+        'attachment',
+        attachment.id,
+        board.id,
+        'create',
+        attachment,
+        timestamp
+      );
+    }
+  }
+
+  /**
+   * Validates and imports a versioned ariadeck-board v1 JSON payload as a new
+   * board with freshly remapped UUIDs inside a single atomic transaction.
+   */
+  async importBoardFromJson(
+    input: string | BoardJsonExport | unknown,
+    options: ImportBoardOptions = {},
+    ctx?: MutationContext
+  ): Promise<BoardGraph> {
+    const validated = parseAndValidateBoardJson(input);
+    const projectId = options.projectId?.trim() || DEFAULT_PROJECT_ID;
+    await this.getProject(projectId);
+
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+    const entities = this.buildBoardGraphEntitiesFromJsonExport(validated, {
+      projectId,
+      titleOverride: options.titleOverride,
+      timestamp,
+      deviceId,
+    });
+
     await this.storage.runInTransaction(async () => {
-      await this.storage.saveBoard(board);
-      await this.recordOutbox('board', board.id, board.id, 'create', board, timestamp);
+      await this.persistBoardGraphEntities({ ...entities, timestamp });
+    });
 
-      for (const card of createdCards) {
-        await this.storage.saveCard(card);
-        await this.recordOutbox('card', card.id, board.id, 'create', card, timestamp);
+    this.emitEvent('board:created', entities.board.id, [entities.board.id], deviceId, timestamp);
+
+    return {
+      board: entities.board,
+      cards: entities.cards,
+      edges: entities.edges,
+      attachments: entities.attachments,
+    };
+  }
+
+  /**
+   * Exports a Project and its boards into the versioned ariadeck-project v1 JSON
+   * bundle format for repository sharing and backup.
+   */
+  async exportProjectToJson(
+    projectId: string,
+    options: ExportProjectJsonOptions = {}
+  ): Promise<ProjectJsonExportResult> {
+    const project = await this.getProject(projectId);
+    const boards = await this.listBoards({
+      projectId: project.id,
+      includeArchived: Boolean(options.includeArchived),
+      sortBy: 'createdAt',
+      sortOrder: 'asc',
+    });
+    const graphs = await Promise.all(boards.map((board) => this.getBoardGraph(board.id)));
+    return renderProjectToJson(project, graphs, this.now());
+  }
+
+  /**
+   * Validates and imports a versioned ariadeck-project v1 JSON bundle either as
+   * a newly created project or by merging its boards into an existing project
+   * inside a single atomic transaction.
+   */
+  async importProjectFromJson(
+    input: string | unknown,
+    options: ImportProjectJsonOptions = {},
+    ctx?: MutationContext
+  ): Promise<ImportProjectJsonResult> {
+    const validated = parseAndValidateProjectJson(input);
+    const mode: 'create' | 'merge' =
+      options.mode ?? (options.targetProjectId ? 'merge' : 'create');
+
+    const timestamp = this.now();
+    const deviceId = this.resolveDeviceId(ctx);
+
+    let targetProject: Project;
+    let creatingProject = false;
+
+    if (mode === 'merge') {
+      const targetId = options.targetProjectId?.trim();
+      if (!targetId) {
+        throw new ValidationError(
+          'targetProjectId is required when importing a project in "merge" mode.'
+        );
       }
-
-      for (const edge of createdEdges) {
-        await this.storage.saveEdge(edge);
-        await this.recordOutbox('edge', edge.id, board.id, 'create', edge, timestamp);
+      targetProject = await this.getProject(targetId);
+    } else {
+      const name = (options.nameOverride ?? validated.project.name).trim();
+      if (!name) {
+        throw new ValidationError('Imported project name must not be empty.');
       }
+      const color =
+        options.colorOverride !== undefined
+          ? this.validateProjectColor(options.colorOverride)
+          : this.validateProjectColor(validated.project.color ?? null);
+      targetProject = {
+        id: this.generateId(),
+        name,
+        description: options.descriptionOverride ?? validated.project.description,
+        color,
+        sortOrder: 0,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        updatedByDeviceId: deviceId,
+        version: 1,
+        deletedAt: null,
+      };
+      creatingProject = true;
+    }
 
-      for (const attachment of createdAttachments) {
-        await this.storage.saveAttachment(attachment);
+    const builtGraphs = validated.boards.map((boardExport) =>
+      this.buildBoardGraphEntitiesFromJsonExport(boardExport, {
+        projectId: targetProject.id,
+        timestamp,
+        deviceId,
+      })
+    );
+
+    await this.storage.runInTransaction(async () => {
+      if (creatingProject) {
+        await this.storage.saveProject(targetProject);
         await this.recordOutbox(
-          'attachment',
-          attachment.id,
-          board.id,
+          'project',
+          targetProject.id,
+          '',
           'create',
-          attachment,
+          targetProject,
           timestamp
         );
       }
+      for (const entities of builtGraphs) {
+        await this.persistBoardGraphEntities({ ...entities, timestamp });
+      }
     });
 
-    this.emitEvent('board:created', board.id, [board.id], deviceId, timestamp);
+    if (creatingProject) {
+      this.emitEvent('project:created', '', [targetProject.id], deviceId, timestamp);
+    }
+    for (const entities of builtGraphs) {
+      this.emitEvent('board:created', entities.board.id, [entities.board.id], deviceId, timestamp);
+    }
 
     return {
-      board,
-      cards: createdCards,
-      edges: createdEdges,
-      attachments: createdAttachments,
+      project: targetProject,
+      graphs: builtGraphs.map((entities) => ({
+        board: entities.board,
+        cards: entities.cards,
+        edges: entities.edges,
+        attachments: entities.attachments,
+      })),
+      importedBoardCount: builtGraphs.length,
+      mode,
     };
   }
 
@@ -1829,12 +2412,17 @@ export class BoardGraphService {
       throw new ValidationError('Imported board title must not be empty.');
     }
 
+    const projectId = options.projectId?.trim() || DEFAULT_PROJECT_ID;
+    await this.getProject(projectId);
+
     const newBoardId = this.generateId();
     const board: Board = {
       id: newBoardId,
+      projectId,
       title,
       description: parsed.description,
       boardType: parsed.boardType,
+      isArchived: false,
       createdAt: timestamp,
       updatedAt: timestamp,
       updatedByDeviceId: deviceId,

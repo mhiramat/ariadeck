@@ -1,10 +1,13 @@
-import type {
-  Board,
-  Card,
-  CardAttachment,
-  ConflictRecord,
-  Edge,
-  SyncOutboxEntry,
+import {
+  DEFAULT_PROJECT_ID,
+  DEFAULT_PROJECT_NAME,
+  type Board,
+  type Card,
+  type CardAttachment,
+  type ConflictRecord,
+  type Edge,
+  type Project,
+  type SyncOutboxEntry,
 } from '../types/models.js';
 import type { NewSyncOutboxEntry, StorageAdapter } from './StorageAdapter.js';
 
@@ -17,6 +20,7 @@ function clone<T>(value: T): T {
  * browser-only previews without native SQLite dependencies.
  */
 export class InMemoryStorageAdapter implements StorageAdapter {
+  private projects = new Map<string, Project>();
   private boards = new Map<string, Board>();
   private cards = new Map<string, Card>();
   private edges = new Map<string, Edge>();
@@ -26,7 +30,21 @@ export class InMemoryStorageAdapter implements StorageAdapter {
   private nextOutboxSeq = 1;
 
   async initialize(): Promise<void> {
-    // No-op for in-memory storage.
+    if (!this.projects.has(DEFAULT_PROJECT_ID)) {
+      const nowIso = new Date().toISOString();
+      this.projects.set(DEFAULT_PROJECT_ID, {
+        id: DEFAULT_PROJECT_ID,
+        name: DEFAULT_PROJECT_NAME,
+        description: 'Default project for Ariadeck boards.',
+        color: null,
+        sortOrder: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        updatedByDeviceId: 'system',
+        version: 1,
+        deletedAt: null,
+      });
+    }
   }
 
   async close(): Promise<void> {
@@ -35,6 +53,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
 
   async runInTransaction<T>(fn: () => Promise<T>): Promise<T> {
     const snapshot = {
+      projects: clone(this.projects),
       boards: clone(this.boards),
       cards: clone(this.cards),
       edges: clone(this.edges),
@@ -47,6 +66,7 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     try {
       return await fn();
     } catch (error) {
+      this.projects = snapshot.projects;
       this.boards = snapshot.boards;
       this.cards = snapshot.cards;
       this.edges = snapshot.edges;
@@ -58,11 +78,44 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     }
   }
 
+  async listProjects(includeDeleted = false): Promise<Project[]> {
+    return Array.from(this.projects.values())
+      .filter((p) => includeDeleted || p.deletedAt === null)
+      .sort((a, b) => {
+        if (a.id === DEFAULT_PROJECT_ID && b.id !== DEFAULT_PROJECT_ID) return -1;
+        if (b.id === DEFAULT_PROJECT_ID && a.id !== DEFAULT_PROJECT_ID) return 1;
+        const orderCmp = (a.sortOrder ?? 0) - (b.sortOrder ?? 0);
+        if (orderCmp !== 0) return orderCmp;
+        return a.createdAt.localeCompare(b.createdAt);
+      })
+      .map(clone);
+  }
+
+  async getProject(projectId: string, includeDeleted = false): Promise<Project | null> {
+    const project = this.projects.get(projectId);
+    if (!project || (!includeDeleted && project.deletedAt !== null)) {
+      return null;
+    }
+    return clone(project);
+  }
+
+  async saveProject(project: Project): Promise<void> {
+    this.projects.set(project.id, {
+      ...clone(project),
+      color: project.color ?? null,
+      sortOrder: project.sortOrder ?? 0,
+    });
+  }
+
   async listBoards(includeDeleted = false): Promise<Board[]> {
     return Array.from(this.boards.values())
       .filter((b) => includeDeleted || b.deletedAt === null)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map(clone);
+      .map((b) => ({
+        ...clone(b),
+        projectId: b.projectId && b.projectId.trim() ? b.projectId.trim() : DEFAULT_PROJECT_ID,
+        isArchived: Boolean(b.isArchived),
+      }));
   }
 
   async getBoard(boardId: string, includeDeleted = false): Promise<Board | null> {
@@ -70,11 +123,21 @@ export class InMemoryStorageAdapter implements StorageAdapter {
     if (!board || (!includeDeleted && board.deletedAt !== null)) {
       return null;
     }
-    return clone(board);
+    return {
+      ...clone(board),
+      projectId:
+        board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID,
+      isArchived: Boolean(board.isArchived),
+    };
   }
 
   async saveBoard(board: Board): Promise<void> {
-    this.boards.set(board.id, clone(board));
+    this.boards.set(board.id, {
+      ...clone(board),
+      projectId:
+        board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID,
+      isArchived: Boolean(board.isArchived),
+    });
   }
 
   async listCardsByBoard(boardId: string, includeDeleted = false): Promise<Card[]> {

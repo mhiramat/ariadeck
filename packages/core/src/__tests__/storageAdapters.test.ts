@@ -13,9 +13,11 @@ const NOW = '2026-01-01T00:00:00.000Z';
 function makeBoard(id = 'board-1'): Board {
   return {
     id,
+    projectId: 'default',
     title: 'Project Alpha',
     description: 'Initial board',
     boardType: 'flow',
+    isArchived: false,
     createdAt: NOW,
     updatedAt: NOW,
     updatedByDeviceId: 'ariadeck-test',
