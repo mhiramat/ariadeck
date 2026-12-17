@@ -1,13 +1,16 @@
 import {
+  DEFAULT_PROJECT_ID,
   InMemoryStorageAdapter,
   type Board,
   type Card,
   type CardAttachment,
   type ConflictRecord,
   type Edge,
+  type Project,
 } from '@ariadeck/core';
 
 interface PersistedMobileState {
+  projects?: Project[];
   boards: Board[];
   cards: Card[];
   edges: Edge[];
@@ -38,7 +41,19 @@ export class LocalStorageAdapter extends InMemoryStorageAdapter {
       const raw = window.localStorage.getItem(this.storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<PersistedMobileState>;
-      for (const board of parsed.boards ?? []) await super.saveBoard(board);
+      for (const project of parsed.projects ?? []) {
+        await super.saveProject(project);
+      }
+      for (const board of parsed.boards ?? []) {
+        await super.saveBoard({
+          ...board,
+          projectId:
+            board.projectId && board.projectId.trim()
+              ? board.projectId.trim()
+              : DEFAULT_PROJECT_ID,
+          isArchived: Boolean(board.isArchived),
+        });
+      }
       for (const card of parsed.cards ?? []) await super.saveCard(card);
       for (const edge of parsed.edges ?? []) await super.saveEdge(edge);
       for (const att of parsed.attachments ?? []) await super.saveAttachment(att);
@@ -52,7 +67,10 @@ export class LocalStorageAdapter extends InMemoryStorageAdapter {
     if (typeof window === 'undefined' || !window.localStorage) {
       return;
     }
-    const boards = await super.listBoards(true);
+    const [projects, boards] = await Promise.all([
+      super.listProjects(true),
+      super.listBoards(true),
+    ]);
     const cards: Card[] = [];
     const edges: Edge[] = [];
     const attachments: CardAttachment[] = [];
@@ -63,12 +81,24 @@ export class LocalStorageAdapter extends InMemoryStorageAdapter {
       attachments.push(...(await super.listAttachmentsByBoard(board.id, true)));
       conflicts.push(...(await super.listConflicts(board.id, true)));
     }
-    const payload: PersistedMobileState = { boards, cards, edges, attachments, conflicts };
+    const payload: PersistedMobileState = {
+      projects,
+      boards,
+      cards,
+      edges,
+      attachments,
+      conflicts,
+    };
     try {
       window.localStorage.setItem(this.storageKey, JSON.stringify(payload));
     } catch {
       // Ignore storage quota exceeded errors gracefully.
     }
+  }
+
+  override async saveProject(project: Project): Promise<void> {
+    await super.saveProject(project);
+    await this.persist();
   }
 
   override async saveBoard(board: Board): Promise<void> {

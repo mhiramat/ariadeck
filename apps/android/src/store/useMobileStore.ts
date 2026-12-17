@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   BoardGraphService,
   CyclicDependencyError,
+  DEFAULT_PROJECT_ID,
   type Board,
   type BoardGraph,
   type BoardType,
@@ -10,6 +11,10 @@ import {
   type CardStatus,
   type CardType,
   type ConnectCardsOptions,
+  type ImportProjectJsonOptions,
+  type ImportProjectJsonResult,
+  type Project,
+  type ProjectJsonExportResult,
   type RelationType,
   type StorageAdapter,
 } from '@ariadeck/core';
@@ -25,6 +30,8 @@ export interface MobileToast {
 }
 
 export interface MobileStoreState {
+  projects: Project[];
+  activeProjectId: string | 'all';
   boards: Board[];
   activeBoardId: string | null;
   graph: BoardGraph | null;
@@ -32,6 +39,8 @@ export interface MobileStoreState {
   selectedCardId: string | null;
   multiSelectIds: string[];
   searchQuery: string;
+  boardSearchQuery: string;
+  showArchivedBoards: boolean;
   filterType: CardType | 'all';
   relationToolMode: RelationToolMode;
   connectSourceId: string | null;
@@ -40,9 +49,34 @@ export interface MobileStoreState {
   toasts: MobileToast[];
 
   initialize: () => Promise<void>;
+  selectProject: (projectId: string | 'all') => Promise<void>;
+  createProject: (input: {
+    name: string;
+    description?: string;
+    color?: string | null;
+  }) => Promise<Project | null>;
+  updateProject: (
+    projectId: string,
+    patch: { name?: string; description?: string; color?: string | null }
+  ) => Promise<Project | null>;
+  deleteProject: (projectId: string, reassignToProjectId?: string) => Promise<boolean>;
   selectBoard: (boardId: string) => Promise<void>;
-  createBoard: (title: string, boardType?: BoardType) => Promise<void>;
+  createBoard: (title: string, boardType?: BoardType, projectId?: string) => Promise<void>;
   renameBoard: (boardId: string, title: string) => Promise<void>;
+  moveBoardToProject: (boardId: string, targetProjectId: string) => Promise<void>;
+  duplicateBoard: (boardId: string, options?: { title?: string; projectId?: string }) => Promise<void>;
+  archiveBoard: (boardId: string, archived?: boolean) => Promise<void>;
+  deleteBoard: (boardId: string) => Promise<void>;
+  exportProjectJson: (
+    projectId: string,
+    includeArchived?: boolean
+  ) => Promise<ProjectJsonExportResult | null>;
+  importProjectJson: (
+    jsonText: string,
+    options?: ImportProjectJsonOptions
+  ) => Promise<ImportProjectJsonResult | null>;
+  setBoardSearchQuery: (query: string) => void;
+  setShowArchivedBoards: (show: boolean) => void;
 
   setActiveMode: (mode: MobileViewMode) => void;
   openCardEditor: (cardId: string) => void;
@@ -101,6 +135,34 @@ export interface MobileStoreState {
   dismissToast: (id: string) => void;
 }
 
+export function getMobileBoardProjectId(board: Board): string {
+  return board.projectId && board.projectId.trim() ? board.projectId.trim() : DEFAULT_PROJECT_ID;
+}
+
+export function isMobileBoardInProject(
+  board: Board,
+  activeProjectId: string | 'all',
+  includeArchived = false
+): boolean {
+  if (!includeArchived && board.isArchived) return false;
+  if (activeProjectId === 'all') return true;
+  return getMobileBoardProjectId(board) === activeProjectId;
+}
+
+function triggerMobileDownload(content: string, filename: string, mimeType: string): void {
+  if (typeof document !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+}
+
 export function createMobileStore(
   storage: StorageAdapter = new LocalStorageAdapter()
 ) {
@@ -110,18 +172,23 @@ export function createMobileStore(
   let toastSeq = 1;
 
   return create<MobileStoreState>((set, get) => {
-    const refresh = async (boardId?: string) => {
-      const targetBoardId = boardId ?? get().activeBoardId;
-      const boards = await service.listBoards();
+    const refresh = async (boardId?: string | null) => {
+      const targetBoardId = boardId === undefined ? get().activeBoardId : boardId;
+      const [projects, boards] = await Promise.all([
+        service.listProjects(),
+        service.listBoards({ includeArchived: true }),
+      ]);
       if (!targetBoardId) {
-        set({ boards });
+        set({ projects, boards, activeBoardId: null, graph: null });
         return;
       }
       const graph = await service.getBoardGraph(targetBoardId);
-      set({ boards, activeBoardId: targetBoardId, graph });
+      set({ projects, boards, activeBoardId: targetBoardId, graph });
     };
 
     return {
+      projects: [],
+      activeProjectId: DEFAULT_PROJECT_ID,
       boards: [],
       activeBoardId: null,
       graph: null,
@@ -129,6 +196,8 @@ export function createMobileStore(
       selectedCardId: null,
       multiSelectIds: [],
       searchQuery: '',
+      boardSearchQuery: '',
+      showArchivedBoards: false,
       filterType: 'all',
       relationToolMode: 'pan',
       connectSourceId: null,
@@ -151,17 +220,103 @@ export function createMobileStore(
 
       initialize: async () => {
         await storage.initialize();
-        let boards = await service.listBoards();
+        const projects = await service.listProjects();
+        let boards = await service.listBoards({ includeArchived: true });
         if (boards.length === 0) {
           const board = await service.createBoard({
             title: 'Mobile Board',
             description: 'Capture ideas, voice notes, and dependencies on the go.',
+            projectId: DEFAULT_PROJECT_ID,
           });
           boards = [board];
         }
-        const firstId = boards[0]!.id;
-        const graph = await service.getBoardGraph(firstId);
-        set({ boards, activeBoardId: firstId, graph });
+        const activeProjectId = get().activeProjectId || DEFAULT_PROJECT_ID;
+        const resolvedProjectId =
+          activeProjectId === 'all' || projects.some((p) => p.id === activeProjectId)
+            ? activeProjectId
+            : DEFAULT_PROJECT_ID;
+        const visible = boards.filter((b) =>
+          isMobileBoardInProject(b, resolvedProjectId, false)
+        );
+        const firstId = visible[0]?.id ?? null;
+        const graph = firstId ? await service.getBoardGraph(firstId) : null;
+        set({ projects, activeProjectId: resolvedProjectId, boards, activeBoardId: firstId, graph });
+      },
+
+      selectProject: async (projectId) => {
+        set({
+          activeProjectId: projectId,
+          selectedCardId: null,
+          multiSelectIds: [],
+          connectSourceId: null,
+          pendingFlatEdge: null,
+          pendingJumpBack: null,
+        });
+        const boards = get().boards;
+        const currentId = get().activeBoardId;
+        const current = currentId ? boards.find((b) => b.id === currentId) ?? null : null;
+        if (current && isMobileBoardInProject(current, projectId, get().showArchivedBoards)) {
+          return;
+        }
+        const candidate =
+          boards.find((b) => isMobileBoardInProject(b, projectId, false)) ??
+          (get().showArchivedBoards
+            ? boards.find((b) => isMobileBoardInProject(b, projectId, true))
+            : undefined);
+        await refresh(candidate?.id ?? null);
+        const nextGraph = get().graph;
+        if ((nextGraph?.board.boardType ?? 'flow') === 'flat' && get().activeMode === 'timeline') {
+          set({ activeMode: 'list' });
+        }
+      },
+
+      createProject: async (input) => {
+        try {
+          const project = await service.createProject(input);
+          await refresh(null);
+          set({ activeProjectId: project.id });
+          get().pushToast('success', `Created project "${project.name}".`);
+          return project;
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to create project.'
+          );
+          return null;
+        }
+      },
+
+      updateProject: async (projectId, patch) => {
+        try {
+          const updated = await service.updateProject(projectId, patch);
+          await refresh();
+          get().pushToast('success', `Updated project "${updated.name}".`);
+          return updated;
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to update project.'
+          );
+          return null;
+        }
+      },
+
+      deleteProject: async (projectId, reassignToProjectId) => {
+        try {
+          const result = await service.deleteProject(projectId, { reassignToProjectId });
+          await refresh();
+          if (get().activeProjectId === projectId) {
+            await get().selectProject(result.reassignedToProjectId);
+          }
+          get().pushToast('info', 'Project deleted.');
+          return true;
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to delete project.'
+          );
+          return false;
+        }
       },
 
       selectBoard: async (boardId) => {
@@ -174,14 +329,27 @@ export function createMobileStore(
         });
         await refresh(boardId);
         const nextGraph = get().graph;
+        if (nextGraph) {
+          const boardProjId = getMobileBoardProjectId(nextGraph.board);
+          if (get().activeProjectId !== 'all' && get().activeProjectId !== boardProjId) {
+            set({ activeProjectId: boardProjId });
+          }
+        }
         if ((nextGraph?.board.boardType ?? 'flow') === 'flat' && get().activeMode === 'timeline') {
           set({ activeMode: 'list' });
         }
       },
 
-      createBoard: async (title, boardType = 'flow') => {
+      createBoard: async (title, boardType = 'flow', projectId) => {
         try {
-          const board = await service.createBoard({ title, boardType });
+          const targetProjectId =
+            projectId ??
+            (get().activeProjectId === 'all' ? DEFAULT_PROJECT_ID : get().activeProjectId);
+          const board = await service.createBoard({
+            title,
+            boardType,
+            projectId: targetProjectId,
+          });
           await refresh(board.id);
           if (boardType === 'flat' && get().activeMode === 'timeline') {
             set({ activeMode: 'list' });
@@ -201,6 +369,116 @@ export function createMobileStore(
           get().pushToast('error', error instanceof Error ? error.message : 'Failed to rename board.');
         }
       },
+
+      moveBoardToProject: async (boardId, targetProjectId) => {
+        try {
+          const updated = await service.moveBoardToProject(boardId, targetProjectId);
+          await refresh();
+          if (
+            get().activeBoardId === boardId &&
+            get().activeProjectId !== 'all' &&
+            get().activeProjectId !== targetProjectId
+          ) {
+            await get().selectProject(get().activeProjectId);
+          }
+          get().pushToast('success', `Moved "${updated.title}".`);
+        } catch (error) {
+          get().pushToast('error', error instanceof Error ? error.message : 'Failed to move board.');
+        }
+      },
+
+      duplicateBoard: async (boardId, options = {}) => {
+        try {
+          const dupGraph = await service.duplicateBoard(boardId, options);
+          const dupProjId = getMobileBoardProjectId(dupGraph.board);
+          if (get().activeProjectId !== 'all' && get().activeProjectId !== dupProjId) {
+            set({ activeProjectId: dupProjId });
+          }
+          await refresh(dupGraph.board.id);
+          get().pushToast('success', `Duplicated "${dupGraph.board.title}".`);
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to duplicate board.'
+          );
+        }
+      },
+
+      archiveBoard: async (boardId, archived = true) => {
+        try {
+          const updated = await service.archiveBoard(boardId, archived);
+          await refresh();
+          if (archived && get().activeBoardId === boardId && !get().showArchivedBoards) {
+            await get().selectProject(get().activeProjectId);
+          }
+          get().pushToast(
+            'info',
+            archived ? `Archived "${updated.title}".` : `Restored "${updated.title}".`
+          );
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to archive board.'
+          );
+        }
+      },
+
+      deleteBoard: async (boardId) => {
+        try {
+          await service.deleteBoard(boardId);
+          const boardsAfter = await service.listBoards({ includeArchived: true });
+          const activeProj = get().activeProjectId;
+          const visible = boardsAfter.filter((b) =>
+            isMobileBoardInProject(b, activeProj, get().showArchivedBoards)
+          );
+          const nextId =
+            get().activeBoardId === boardId
+              ? (visible[0]?.id ?? null)
+              : get().activeBoardId;
+          await refresh(nextId);
+          get().pushToast('info', 'Board deleted.');
+        } catch (error) {
+          get().pushToast('error', error instanceof Error ? error.message : 'Failed to delete board.');
+        }
+      },
+
+      exportProjectJson: async (projectId, includeArchived = false) => {
+        try {
+          const result = await service.exportProjectToJson(projectId, { includeArchived });
+          triggerMobileDownload(result.json, result.filename, 'application/json;charset=utf-8');
+          get().pushToast('success', `Exported ${result.filename}`);
+          return result;
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to export project.'
+          );
+          return null;
+        }
+      },
+
+      importProjectJson: async (jsonText, options = {}) => {
+        try {
+          const result = await service.importProjectFromJson(jsonText, options);
+          const firstBoardId = result.graphs[0]?.board.id ?? null;
+          set({ activeProjectId: result.project.id });
+          await refresh(firstBoardId);
+          get().pushToast(
+            'success',
+            `Imported project "${result.project.name}" (${result.importedBoardCount} board(s)).`
+          );
+          return result;
+        } catch (error) {
+          get().pushToast(
+            'error',
+            error instanceof Error ? error.message : 'Failed to import project.'
+          );
+          return null;
+        }
+      },
+
+      setBoardSearchQuery: (query) => set({ boardSearchQuery: query }),
+      setShowArchivedBoards: (show) => set({ showArchivedBoards: show }),
 
       setActiveMode: (mode) => set({ activeMode: mode, connectSourceId: null }),
 

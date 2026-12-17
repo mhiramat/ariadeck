@@ -1,9 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { Layers, Plus, Download, FolderPlus, X } from 'lucide-react';
-import type { BoardType } from '@ariadeck/core';
-import { useMobileStore } from '../store/useMobileStore.ts';
+import { Layers, Plus, Download, FolderPlus, X, FolderKanban } from 'lucide-react';
+import { DEFAULT_PROJECT_ID, type BoardType } from '@ariadeck/core';
+import { isMobileBoardInProject, useMobileStore } from '../store/useMobileStore.ts';
+import { MobileBoardManagerModal } from './MobileBoardManagerModal.tsx';
 
 export function MobileHeader() {
+  const projects = useMobileStore((s) => s.projects);
+  const activeProjectId = useMobileStore((s) => s.activeProjectId);
   const boards = useMobileStore((s) => s.boards);
   const activeBoardId = useMobileStore((s) => s.activeBoardId);
   const selectBoard = useMobileStore((s) => s.selectBoard);
@@ -12,8 +15,18 @@ export function MobileHeader() {
   const exportMarkdown = useMobileStore((s) => s.exportMarkdown);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
   const [boardTitle, setBoardTitle] = useState('');
   const [boardType, setBoardType] = useState<BoardType>('flow');
+
+  const activeProject =
+    activeProjectId === 'all'
+      ? null
+      : (projects.find((p) => p.id === activeProjectId) ?? null);
+
+  const selectableBoards = boards.filter(
+    (b) => b.id === activeBoardId || isMobileBoardInProject(b, activeProjectId, false)
+  );
 
   const handleCreateBoard = async (e: FormEvent) => {
     e.preventDefault();
@@ -28,23 +41,51 @@ export function MobileHeader() {
   return (
     <>
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-3 pt-safe">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
             <Layers className="h-4 w-4" />
           </div>
+          <button
+            type="button"
+            onClick={() => setManagerOpen(true)}
+            aria-label="Open project and board manager"
+            title="Switch project or manage boards"
+            className="inline-flex max-w-[96px] items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/90 px-2 py-1 text-[11px] font-medium text-slate-200"
+          >
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full"
+              style={{
+                backgroundColor:
+                  activeProject?.color ??
+                  (activeProjectId === 'all' ? '#a855f7' : '#64748b'),
+              }}
+            />
+            <span className="truncate">
+              {activeProjectId === 'all'
+                ? 'All'
+                : (activeProject?.name ?? DEFAULT_PROJECT_ID)}
+            </span>
+            <FolderKanban className="h-3 w-3 shrink-0 text-slate-400" />
+          </button>
           <select
             aria-label="Select mobile board"
             value={activeBoardId ?? ''}
+            disabled={selectableBoards.length === 0}
             onChange={(e) => {
               if (e.target.value) void selectBoard(e.target.value);
             }}
-            className="max-w-[150px] truncate rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-semibold text-white outline-none"
+            className="max-w-[130px] truncate rounded-lg border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-semibold text-white outline-none disabled:opacity-50"
           >
-            {boards.map((board) => (
-              <option key={board.id} value={board.id}>
-                {board.title}
-              </option>
-            ))}
+            {selectableBoards.length === 0 ? (
+              <option value="">No boards</option>
+            ) : (
+              selectableBoards.map((board) => (
+                <option key={board.id} value={board.id}>
+                  {board.title}
+                </option>
+              ))
+            )}
           </select>
         </div>
 
@@ -79,6 +120,8 @@ export function MobileHeader() {
           </button>
         </div>
       </header>
+
+      <MobileBoardManagerModal open={managerOpen} onClose={() => setManagerOpen(false)} />
 
       {modalOpen && (
         <div
