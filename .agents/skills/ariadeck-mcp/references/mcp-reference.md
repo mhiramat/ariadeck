@@ -7,22 +7,92 @@ All MCP mutations automatically stamp `updatedByDeviceId = "ariadeck-mcp-server"
 
 | URI | MIME Type | Purpose |
 | :--- | :--- | :--- |
-| `ariadeck://board/list` | `application/json` | Active boards (`id`, `title`, `description`, `updatedAt`). |
+| `ariadeck://project/list` | `application/json` | Active projects with `activeBoardCount` and `archivedBoardCount`. |
+| `ariadeck://project/{project_id}/boards` | `application/json` | Active boards belonging to `{project_id}`. |
+| `ariadeck://board/list` | `application/json` | Active boards (`id`, `projectId`, `projectName`, `title`, `description`, `boardType`, `isArchived`, `updatedAt`). |
 | `ariadeck://board/{board_id}/graph` | `application/json` | Full board snapshot: `board`, `cards`, `edges`, and `attachments` (including `transcript`). |
 | `ariadeck://board/{board_id}/summary` | `text/markdown` | Token-efficient Markdown summary of dependency edges, orphan cards, and conflicted edges. |
 
 ## Tools
 
+### `list_projects`
+List all active Ariadeck projects along with active/archived board counts and `defaultProjectId`.
+
+### `create_project`
+Create a new Ariadeck project for grouping boards.
+- `name` (string, required)
+- `description` (string, optional)
+- `color` (string | null, optional, hex `#RGB` or `#RRGGBB`)
+
+### `update_project`
+Update an existing project's metadata.
+- `projectId` (string, required)
+- `name` (string, optional)
+- `description` (string, optional)
+- `color` (string | null, optional)
+- `sortOrder` (integer, optional)
+
+### `delete_project`
+Soft-delete a non-default project and reassign all its boards to another project.
+- `projectId` (string, required, cannot be `"default"`)
+- `reassignToProjectId` (string, optional, default `"default"`)
+
+### `export_project_json`
+Export an entire project and its boards into the `ariadeck-project` v1 JSON bundle format.
+- `projectId` (string, required)
+- `includeArchived` (boolean, optional, default `false`)
+
+### `import_project_json`
+Validate and import an `ariadeck-project` v1 JSON bundle as a new project or merge into an existing project.
+- `json` (string, required)
+- `mode` (`"create" | "merge"`, optional)
+- `targetProjectId` (string, optional, required when `mode: "merge"`)
+- `nameOverride` (string, optional, used when `mode: "create"`)
+
+### `list_boards`
+List boards with optional project, archive, boardType, search query, and sorting options.
+- `projectId` (string, optional)
+- `allProjects` (boolean, optional)
+- `includeArchived` (boolean, optional, default `false`)
+- `boardType` (`"flow" | "flat"`, optional)
+- `query` (string, optional)
+- `sortBy` (`"updatedAt" | "createdAt" | "title"`, optional)
+- `sortOrder` (`"asc" | "desc"`, optional)
+
 ### `create_board`
 Create a new Ariadeck board.
 - `title` (string, required)
 - `description` (string, optional)
+- `boardType` (`"flow" | "flat"`, optional, default `"flow"`)
+- `projectId` (string, optional)
 
 ### `update_board`
-Rename or update the description of an existing Ariadeck board.
+Update title, description, project assignment, or archive state of an existing Ariadeck board.
 - `boardId` (string, required)
 - `title` (string, optional)
 - `description` (string, optional)
+- `projectId` (string, optional)
+- `isArchived` (boolean, optional)
+
+### `move_board`
+Move an existing board to another project.
+- `boardId` (string, required)
+- `projectId` (string, required)
+
+### `duplicate_board`
+Duplicate a board along with its cards, edges, and attachment references.
+- `boardId` (string, required)
+- `title` (string, optional)
+- `projectId` (string, optional)
+
+### `archive_board`
+Archive or restore an existing board.
+- `boardId` (string, required)
+- `archived` (boolean, optional, default `true`)
+
+### `delete_board`
+Soft-delete an Ariadeck board.
+- `boardId` (string, required)
 
 ### `create_card`
 Create a new card on an Ariadeck board.
@@ -136,12 +206,14 @@ Render a board into a HiDPI PNG (`.png`) snapshot image and return it as an MCP 
 Strictly validate and import an `ariadeck-board` v1 JSON document as a new board with freshly remapped UUIDs.
 - `json` (string, required)
 - `titleOverride` (string, optional)
+- `projectId` (string, optional)
 
 ### `import_board_mermaid`
 Parse a Mermaid `flowchart` / `graph` diagram (or Markdown with fenced ```` ```mermaid ```` blocks) and import it as a new board or append its cards and edges to an existing board with automatic layout and cycle-to-`jump_back` conversion.
 - `mermaid` (string, required)
 - `title` (string, optional)
 - `description` (string, optional)
+- `projectId` (string, optional)
 - `boardType` (`"auto" | "flow" | "flat"`, optional, default `"auto"`)
 - `targetBoardId` (string, optional — appends below existing cards on that board when set)
 - `defaultCardType` (`"task" | "idea" | "plot_event" | "note"`, optional, default `"idea"`)

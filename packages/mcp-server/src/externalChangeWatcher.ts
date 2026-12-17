@@ -42,6 +42,10 @@ function parseOutboxPayloadMetadata(payloadJson: string): ParsedOutboxMetadata {
 
 function mapOutboxEntryToEventType(entry: SyncOutboxEntry): GraphEventType {
   switch (entry.entityType) {
+    case 'project':
+      if (entry.operation === 'create') return 'project:created';
+      if (entry.operation === 'delete') return 'project:deleted';
+      return 'project:updated';
     case 'board':
       if (entry.operation === 'create') return 'board:created';
       if (entry.operation === 'delete') return 'board:deleted';
@@ -64,6 +68,11 @@ function mapOutboxEntryToEventType(entry: SyncOutboxEntry): GraphEventType {
 }
 
 function selectRepresentativeEventType(entries: SyncOutboxEntry[]): GraphEventType {
+  if (entries.every((e) => e.entityType === 'project')) {
+    if (entries.some((e) => e.operation === 'delete')) return 'project:deleted';
+    if (entries.some((e) => e.operation === 'create')) return 'project:created';
+    return 'project:updated';
+  }
   if (entries.some((e) => e.entityType === 'board' && e.operation === 'delete')) {
     return 'board:deleted';
   }
@@ -104,22 +113,29 @@ export function coalesceOutboxEntriesToGraphEvents(entries: SyncOutboxEntry[]): 
     return [];
   }
 
-  const byBoard = new Map<string, SyncOutboxEntry[]>();
+  const grouped = new Map<string, { boardId: string; entries: SyncOutboxEntry[] }>();
   for (const entry of entries) {
-    const list = byBoard.get(entry.boardId);
-    if (list) {
-      list.push(entry);
+    const groupKey =
+      entry.entityType === 'project'
+        ? `project:${entry.entityId}`
+        : `board:${entry.boardId}`;
+    const existing = grouped.get(groupKey);
+    if (existing) {
+      existing.entries.push(entry);
     } else {
-      byBoard.set(entry.boardId, [entry]);
+      grouped.set(groupKey, {
+        boardId: entry.entityType === 'project' ? '' : entry.boardId,
+        entries: [entry],
+      });
     }
   }
 
   const events: GraphEvent[] = [];
-  for (const [boardId, boardEntries] of byBoard.entries()) {
+  for (const { boardId, entries: groupEntries } of grouped.values()) {
     const entityIdSet = new Set<string>();
     let deviceId: string | null = null;
 
-    for (const entry of boardEntries) {
+    for (const entry of groupEntries) {
       const meta = parseOutboxPayloadMetadata(entry.payloadJson);
       if (!deviceId && meta.deviceId) {
         deviceId = meta.deviceId;
@@ -131,9 +147,9 @@ export function coalesceOutboxEntriesToGraphEvents(entries: SyncOutboxEntry[]): 
       }
     }
 
-    const lastEntry = boardEntries[boardEntries.length - 1]!;
+    const lastEntry = groupEntries[groupEntries.length - 1]!;
     events.push({
-      type: selectRepresentativeEventType(boardEntries),
+      type: selectRepresentativeEventType(groupEntries),
       boardId,
       entityIds: Array.from(entityIdSet),
       deviceId: deviceId ?? 'external',

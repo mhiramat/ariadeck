@@ -9,10 +9,12 @@ import {
   BoardSyncEngine,
   CyclicDependencyError,
   DEFAULT_MAX_IMAGE_BYTES,
+  DEFAULT_PROJECT_ID,
   MediaService,
   NotFoundError,
   ValidationError,
   renderBoardGraphToSvg,
+  type BoardSortBy,
   type BoardType,
   type CardDisplayMode,
   type CardType,
@@ -24,6 +26,7 @@ import {
   type MermaidImportBoardTypeOption,
   type MutationContext,
   type SnapshotViewMode,
+  type SortOrder,
   type SupportedImageMimeType,
 } from '@ariadeck/core';
 import {
@@ -124,7 +127,7 @@ export function createHttpApp(
 ): Express {
   const { syncEngine, mediaService } = options;
   const maxImageBytes = mediaService?.getMaxImageBytes() ?? DEFAULT_MAX_IMAGE_BYTES;
-  const jsonBodyLimit = Math.max(2 * 1024 * 1024, Math.ceil(maxImageBytes * 1.4) + 512 * 1024);
+  const jsonBodyLimit = Math.max(10 * 1024 * 1024, Math.ceil(maxImageBytes * 1.4) + 512 * 1024);
   const rawImageParser = express.raw({
     type: ['image/jpeg', 'image/png', 'application/octet-stream'],
     limit: maxImageBytes,
@@ -318,11 +321,181 @@ export function createHttpApp(
     });
   });
 
+  // Projects
+  app.get(
+    '/api/projects',
+    asyncHandler(async (_req, res) => {
+      const [projects, allBoards] = await Promise.all([
+        service.listProjects(),
+        service.listBoards({ includeArchived: true }),
+      ]);
+      const boardCounts: Record<string, { active: number; archived: number }> = {};
+      for (const project of projects) {
+        boardCounts[project.id] = { active: 0, archived: 0 };
+      }
+      for (const board of allBoards) {
+        const pid = board.projectId ?? DEFAULT_PROJECT_ID;
+        const entry = boardCounts[pid] ?? { active: 0, archived: 0 };
+        if (board.isArchived) {
+          entry.archived += 1;
+        } else {
+          entry.active += 1;
+        }
+        boardCounts[pid] = entry;
+      }
+      res.json({ projects, boardCounts });
+    })
+  );
+
+  app.post(
+    '/api/projects',
+    asyncHandler(async (req, res) => {
+      const { name, description, color, sortOrder } = req.body ?? {};
+      if (typeof name !== 'string') {
+        throw new ValidationError('Field "name" is required and must be a string.');
+      }
+      const project = await service.createProject(
+        {
+          name,
+          description: typeof description === 'string' ? description : '',
+          ...(color !== undefined ? { color } : {}),
+          ...(typeof sortOrder === 'number' ? { sortOrder } : {}),
+        },
+        getMutationContext(req)
+      );
+      res.status(201).json({ project });
+    })
+  );
+
+  app.patch(
+    '/api/projects/:id',
+    asyncHandler(async (req, res) => {
+      const { name, description, color, sortOrder } = req.body ?? {};
+      const project = await service.updateProject(
+        paramId(req),
+        {
+          ...(name !== undefined ? { name } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(color !== undefined ? { color } : {}),
+          ...(typeof sortOrder === 'number' ? { sortOrder } : {}),
+        },
+        getMutationContext(req)
+      );
+      res.json({ project });
+    })
+  );
+
+  app.delete(
+    '/api/projects/:id',
+    asyncHandler(async (req, res) => {
+      const bodyReassign =
+        req.body && typeof req.body.reassignToProjectId === 'string'
+          ? req.body.reassignToProjectId
+          : undefined;
+      const queryReassign =
+        typeof req.query.reassignToProjectId === 'string'
+          ? req.query.reassignToProjectId
+          : undefined;
+      const result = await service.deleteProject(
+        paramId(req),
+        { reassignToProjectId: bodyReassign ?? queryReassign },
+        getMutationContext(req)
+      );
+      res.json({ result });
+    })
+  );
+
+  app.get(
+    '/api/projects/:id/export/json',
+    asyncHandler(async (req, res) => {
+      const includeArchived = req.query.includeArchived === 'true';
+      const result = await service.exportProjectToJson(paramId(req), { includeArchived });
+      if (req.query.raw === 'true') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${result.filename}"`
+        );
+        res.send(result.json);
+        return;
+      }
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/projects/import/json',
+    asyncHandler(async (req, res) => {
+      const body = req.body ?? {};
+      const input = typeof body.json === 'string' || body.json !== undefined ? body.json : body;
+      if (
+        body.mode !== undefined &&
+        body.mode !== 'create' &&
+        body.mode !== 'merge'
+      ) {
+        throw new ValidationError('Field "mode" must be "create" or "merge".');
+      }
+      const result = await service.importProjectFromJson(
+        input,
+        {
+          ...(body.mode !== undefined ? { mode: body.mode as 'create' | 'merge' } : {}),
+          ...(typeof body.targetProjectId === 'string'
+            ? { targetProjectId: body.targetProjectId }
+            : {}),
+          ...(typeof body.nameOverride === 'string'
+            ? { nameOverride: body.nameOverride }
+            : {}),
+          ...(typeof body.descriptionOverride === 'string'
+            ? { descriptionOverride: body.descriptionOverride }
+            : {}),
+          ...(body.colorOverride !== undefined
+            ? { colorOverride: body.colorOverride }
+            : {}),
+        },
+        getMutationContext(req)
+      );
+      res.status(201).json(result);
+    })
+  );
+
   // Boards
   app.get(
     '/api/boards',
-    asyncHandler(async (_req, res) => {
-      const boards = await service.listBoards();
+    asyncHandler(async (req, res) => {
+      const projectId =
+        typeof req.query.projectId === 'string' && req.query.projectId.trim()
+          ? req.query.projectId.trim()
+          : undefined;
+      const includeArchived = req.query.includeArchived === 'true';
+      const rawBoardType = typeof req.query.boardType === 'string' ? req.query.boardType : undefined;
+      if (rawBoardType !== undefined && rawBoardType !== 'flow' && rawBoardType !== 'flat') {
+        throw new ValidationError('Query parameter "boardType" must be "flow" or "flat".');
+      }
+      const query = typeof req.query.q === 'string' ? req.query.q : undefined;
+      const rawSortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined;
+      if (
+        rawSortBy !== undefined &&
+        rawSortBy !== 'updatedAt' &&
+        rawSortBy !== 'createdAt' &&
+        rawSortBy !== 'title'
+      ) {
+        throw new ValidationError(
+          'Query parameter "sortBy" must be "updatedAt", "createdAt", or "title".'
+        );
+      }
+      const rawSortOrder =
+        typeof req.query.sortOrder === 'string' ? req.query.sortOrder : undefined;
+      if (rawSortOrder !== undefined && rawSortOrder !== 'asc' && rawSortOrder !== 'desc') {
+        throw new ValidationError('Query parameter "sortOrder" must be "asc" or "desc".');
+      }
+      const boards = await service.listBoards({
+        projectId,
+        includeArchived,
+        boardType: rawBoardType as BoardType | undefined,
+        query,
+        sortBy: rawSortBy as BoardSortBy | undefined,
+        sortOrder: rawSortOrder as SortOrder | undefined,
+      });
       res.json({ boards });
     })
   );
@@ -330,7 +503,7 @@ export function createHttpApp(
   app.post(
     '/api/boards',
     asyncHandler(async (req, res) => {
-      const { title, description, boardType } = req.body ?? {};
+      const { title, description, boardType, projectId, isArchived } = req.body ?? {};
       if (typeof title !== 'string') {
         throw new ValidationError('Field "title" is required and must be a string.');
       }
@@ -342,6 +515,8 @@ export function createHttpApp(
           title,
           description: typeof description === 'string' ? description : '',
           ...(boardType !== undefined ? { boardType: boardType as BoardType } : {}),
+          ...(typeof projectId === 'string' ? { projectId } : {}),
+          ...(typeof isArchived === 'boolean' ? { isArchived } : {}),
         },
         getMutationContext(req)
       );
@@ -356,9 +531,11 @@ export function createHttpApp(
       const input = typeof body.json === 'string' ? body.json : body;
       const titleOverride =
         typeof body.titleOverride === 'string' ? body.titleOverride : undefined;
+      const projectId =
+        typeof body.projectId === 'string' ? body.projectId : undefined;
       const graph = await service.importBoardFromJson(
         input,
-        { titleOverride },
+        { titleOverride, projectId },
         getMutationContext(req)
       );
       res.status(201).json({ graph });
@@ -392,6 +569,7 @@ export function createHttpApp(
         {
           ...(typeof body.title === 'string' ? { title: body.title } : {}),
           ...(typeof body.description === 'string' ? { description: body.description } : {}),
+          ...(typeof body.projectId === 'string' ? { projectId: body.projectId } : {}),
           ...(body.boardType !== undefined
             ? { boardType: body.boardType as MermaidImportBoardTypeOption }
             : {}),
@@ -438,16 +616,34 @@ export function createHttpApp(
   app.patch(
     '/api/boards/:id',
     asyncHandler(async (req, res) => {
-      const { title, description } = req.body ?? {};
+      const { title, description, projectId, isArchived } = req.body ?? {};
       const board = await service.updateBoard(
         paramId(req),
         {
           ...(title !== undefined ? { title } : {}),
           ...(description !== undefined ? { description } : {}),
+          ...(projectId !== undefined ? { projectId } : {}),
+          ...(isArchived !== undefined ? { isArchived: Boolean(isArchived) } : {}),
         },
         getMutationContext(req)
       );
       res.json({ board });
+    })
+  );
+
+  app.post(
+    '/api/boards/:id/duplicate',
+    asyncHandler(async (req, res) => {
+      const body = req.body ?? {};
+      const graph = await service.duplicateBoard(
+        paramId(req),
+        {
+          ...(typeof body.title === 'string' ? { title: body.title } : {}),
+          ...(typeof body.projectId === 'string' ? { projectId: body.projectId } : {}),
+        },
+        getMutationContext(req)
+      );
+      res.status(201).json({ graph });
     })
   );
 

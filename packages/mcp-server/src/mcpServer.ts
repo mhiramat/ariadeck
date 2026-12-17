@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   AriadeckError,
   BoardGraphService,
+  DEFAULT_PROJECT_ID,
   computeTopologicalSteps,
   renderBoardGraphToSvg,
   type BoardGraph,
@@ -22,6 +23,7 @@ export const MCP_DEVICE_ID = 'ariadeck-mcp-server';
 export interface AriadeckMcpServerOptions {
   mediaService?: MediaService;
   allowedMediaDirs?: string[];
+  defaultProjectId?: string;
 }
 
 const MCP_MUTATION_CTX: MutationContext = {
@@ -29,6 +31,8 @@ const MCP_MUTATION_CTX: MutationContext = {
 };
 
 const BoardTypeSchema = z.enum(['flow', 'flat']);
+const BoardSortBySchema = z.enum(['updatedAt', 'createdAt', 'title']);
+const SortOrderSchema = z.enum(['asc', 'desc']);
 const CardTypeSchema = z.enum(['task', 'idea', 'plot_event', 'note']);
 const CardDisplayModeSchema = z.enum(['standard', 'image_cover', 'image_only']);
 const CardStatusSchema = z.enum(['todo', 'in_progress', 'done', 'archived']);
@@ -70,17 +74,20 @@ function summarizeAttachmentForMcp(att: CardAttachment) {
   };
 }
 
-function formatBoardSummaryMarkdown(graph: BoardGraph): string {
+function formatBoardSummaryMarkdown(graph: BoardGraph, projectName?: string): string {
   const cardById = new Map(graph.cards.map((c) => [c.id, c]));
   const connectedIds = new Set<string>();
   const conflictedEdges = graph.edges.filter((e) => e.isConflicted);
+  const projectId = graph.board.projectId ?? DEFAULT_PROJECT_ID;
 
   const lines: string[] = [
     `# Ariadeck Board Summary: ${graph.board.title}`,
     '',
     graph.board.description ? `${graph.board.description}\n` : '',
     `- **Board ID**: \`${graph.board.id}\``,
+    `- **Project**: ${projectName ? `${projectName} (\`${projectId}\`)` : `\`${projectId}\``}`,
     `- **Board Type**: \`${graph.board.boardType ?? 'flow'}\``,
+    ...(graph.board.isArchived ? ['- **Archived**: yes'] : []),
     `- **Active Cards**: ${graph.cards.length}`,
     `- **Active Edges**: ${graph.edges.length}`,
     `- **Conflicted Edges**: ${conflictedEdges.length}`,
@@ -162,7 +169,7 @@ export function createAriadeckMcpServer(
   service: BoardGraphService,
   options: AriadeckMcpServerOptions = {}
 ): McpServer {
-  const { mediaService, allowedMediaDirs = [] } = options;
+  const { mediaService, allowedMediaDirs = [], defaultProjectId } = options;
   const server = new McpServer({
     name: MCP_SERVER_NAME,
     version: MCP_SERVER_VERSION,
@@ -180,22 +187,121 @@ export function createAriadeckMcpServer(
   // ---------------------------------------------------------------------------
 
   server.registerResource(
+    'project-list',
+    'ariadeck://project/list',
+    {
+      title: 'Ariadeck Project List',
+      description: 'JSON list of all active Ariadeck projects with active and archived board counts.',
+      mimeType: 'application/json',
+    },
+    async (uri) => {
+      const [projects, allBoards] = await Promise.all([
+        service.listProjects(),
+        service.listBoards({ includeArchived: true }),
+      ]);
+      const counts = new Map<string, { active: number; archived: number }>();
+      for (const b of allBoards) {
+        const pid = b.projectId ?? DEFAULT_PROJECT_ID;
+        const curr = counts.get(pid) ?? { active: 0, archived: 0 };
+        if (b.isArchived) curr.archived += 1;
+        else curr.active += 1;
+        counts.set(pid, curr);
+      }
+      const summary = projects.map((p) => {
+        const c = counts.get(p.id) ?? { active: 0, archived: 0 };
+        return {
+          id: p.id,
+          name: p.name,
+          description: p.description,
+          color: p.color ?? null,
+          activeBoardCount: c.active,
+          archivedBoardCount: c.archived,
+          updatedAt: p.updatedAt,
+        };
+      });
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify(summary, null, 2),
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerResource(
+    'project-boards',
+    new ResourceTemplate('ariadeck://project/{project_id}/boards', {
+      list: async () => {
+        const projects = await service.listProjects();
+        return {
+          resources: projects.map((p) => ({
+            uri: `ariadeck://project/${p.id}/boards`,
+            name: `${p.name} (Boards)`,
+            mimeType: 'application/json',
+          })),
+        };
+      },
+    }),
+    {
+      title: 'Ariadeck Project Boards',
+      description: 'JSON list of active boards belonging to the specified Ariadeck project.',
+      mimeType: 'application/json',
+    },
+    async (uri, variables) => {
+      const projectId = String(variables.project_id ?? '');
+      const project = await service.getProject(projectId);
+      const boards = await service.listBoards({ projectId: project.id });
+      const summary = boards.map((b) => ({
+        id: b.id,
+        projectId: b.projectId ?? DEFAULT_PROJECT_ID,
+        title: b.title,
+        description: b.description,
+        boardType: b.boardType ?? 'flow',
+        isArchived: Boolean(b.isArchived),
+        updatedAt: b.updatedAt,
+      }));
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify({ project, boards: summary }, null, 2),
+          },
+        ],
+      };
+    }
+  );
+
+  server.registerResource(
     'board-list',
     'ariadeck://board/list',
     {
       title: 'Ariadeck Board List',
-      description: 'JSON list of all active Ariadeck boards.',
+      description: 'JSON list of all active Ariadeck boards with project metadata.',
       mimeType: 'application/json',
     },
     async (uri) => {
-      const boards = await service.listBoards();
-      const summary = boards.map((b) => ({
-        id: b.id,
-        title: b.title,
-        description: b.description,
-        boardType: b.boardType ?? 'flow',
-        updatedAt: b.updatedAt,
-      }));
+      const [projects, boards] = await Promise.all([
+        service.listProjects(),
+        service.listBoards(),
+      ]);
+      const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+      const summary = boards.map((b) => {
+        const projectId = b.projectId ?? DEFAULT_PROJECT_ID;
+        return {
+          id: b.id,
+          projectId,
+          projectName: projectNameById.get(projectId) ?? projectId,
+          title: b.title,
+          description: b.description,
+          boardType: b.boardType ?? 'flow',
+          isArchived: Boolean(b.isArchived),
+          updatedAt: b.updatedAt,
+        };
+      });
       return {
         contents: [
           {
@@ -289,12 +395,15 @@ export function createAriadeckMcpServer(
     async (uri, variables) => {
       const boardId = String(variables.board_id ?? '');
       const graph = await service.getBoardGraph(boardId);
+      const project = await service
+        .getProject(graph.board.projectId ?? DEFAULT_PROJECT_ID)
+        .catch(() => null);
       return {
         contents: [
           {
             uri: uri.href,
             mimeType: 'text/markdown',
-            text: formatBoardSummaryMarkdown(graph),
+            text: formatBoardSummaryMarkdown(graph, project?.name),
           },
         ],
       };
@@ -302,8 +411,243 @@ export function createAriadeckMcpServer(
   );
 
   // ---------------------------------------------------------------------------
-  // MCP Tools (Graph Mutations & AI Assistance)
+  // MCP Tools (Project & Board Maintenance + Graph Mutations)
   // ---------------------------------------------------------------------------
+
+  server.registerTool(
+    'list_projects',
+    {
+      description:
+        'List all active Ariadeck projects along with their active and archived board counts and configured defaultProjectId.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const [projects, allBoards] = await Promise.all([
+          service.listProjects(),
+          service.listBoards({ includeArchived: true }),
+        ]);
+        const counts = new Map<string, { active: number; archived: number }>();
+        for (const b of allBoards) {
+          const pid = b.projectId ?? DEFAULT_PROJECT_ID;
+          const curr = counts.get(pid) ?? { active: 0, archived: 0 };
+          if (b.isArchived) curr.archived += 1;
+          else curr.active += 1;
+          counts.set(pid, curr);
+        }
+        return toolSuccess({
+          defaultProjectId: defaultProjectId ?? DEFAULT_PROJECT_ID,
+          projects: projects.map((p) => {
+            const c = counts.get(p.id) ?? { active: 0, archived: 0 };
+            return {
+              ...p,
+              activeBoardCount: c.active,
+              archivedBoardCount: c.archived,
+            };
+          }),
+        });
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'create_project',
+    {
+      description: 'Create a new Ariadeck project for grouping boards by repository or workspace.',
+      inputSchema: {
+        name: z.string().describe('Name of the new project'),
+        description: z.string().optional().describe('Optional project description'),
+        color: z
+          .string()
+          .nullable()
+          .optional()
+          .describe('Optional hex color (#RGB or #RRGGBB) for visual identification'),
+      },
+    },
+    async (args) => {
+      try {
+        const project = await service.createProject(
+          {
+            name: args.name,
+            description: args.description,
+            color: args.color,
+          },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(project);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'update_project',
+    {
+      description: 'Update the name, description, color, or sortOrder of an existing project.',
+      inputSchema: {
+        projectId: z.string().describe('ID of the project to update'),
+        name: z.string().optional().describe('Updated project name'),
+        description: z.string().optional().describe('Updated project description'),
+        color: z.string().nullable().optional().describe('Updated hex color (#RGB or #RRGGBB) or null'),
+        sortOrder: z.number().int().optional().describe('Updated display sort order'),
+      },
+    },
+    async (args) => {
+      try {
+        const project = await service.updateProject(
+          args.projectId,
+          {
+            ...(args.name !== undefined ? { name: args.name } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
+            ...(args.color !== undefined ? { color: args.color } : {}),
+            ...(args.sortOrder !== undefined ? { sortOrder: args.sortOrder } : {}),
+          },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(project);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'delete_project',
+    {
+      description:
+        'Soft-delete a non-default project and safely reassign all of its boards (including archived boards) to another project (defaults to "default").',
+      inputSchema: {
+        projectId: z.string().describe('ID of the project to delete (cannot be "default")'),
+        reassignToProjectId: z
+          .string()
+          .optional()
+          .describe('Target project ID to receive reassigned boards (defaults to "default")'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.deleteProject(
+          args.projectId,
+          { reassignToProjectId: args.reassignToProjectId },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'export_project_json',
+    {
+      description:
+        'Export an entire Ariadeck project and its boards into the versioned ariadeck-project v1 JSON bundle format for sharing across repositories.',
+      inputSchema: {
+        projectId: z.string().describe('ID of the project to export'),
+        includeArchived: z
+          .boolean()
+          .optional()
+          .describe('Include archived boards in the exported bundle (default: false)'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.exportProjectToJson(args.projectId, {
+          includeArchived: args.includeArchived,
+        });
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'import_project_json',
+    {
+      description:
+        'Validate and import an ariadeck-project v1 JSON bundle either as a new project or by merging its boards into an existing project.',
+      inputSchema: {
+        json: z.string().describe('Serialized ariadeck-project v1 JSON document'),
+        mode: z
+          .enum(['create', 'merge'])
+          .optional()
+          .describe('Import mode: "create" (new project, default) or "merge" (into targetProjectId)'),
+        targetProjectId: z
+          .string()
+          .optional()
+          .describe('Existing project ID to merge boards into when mode is "merge"'),
+        nameOverride: z
+          .string()
+          .optional()
+          .describe('Optional project name override when mode is "create"'),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await service.importProjectFromJson(
+          args.json,
+          {
+            mode: args.mode,
+            targetProjectId: args.targetProjectId,
+            nameOverride: args.nameOverride,
+          },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(result);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'list_boards',
+    {
+      description:
+        'List boards filtered by project, archive status, board type, or search query, with configurable sorting.',
+      inputSchema: {
+        projectId: z
+          .string()
+          .optional()
+          .describe('Filter boards by project ID (defaults to server defaultProjectId when configured unless allProjects is true)'),
+        allProjects: z
+          .boolean()
+          .optional()
+          .describe('Set true to ignore defaultProjectId scoping and list boards across all projects'),
+        includeArchived: z
+          .boolean()
+          .optional()
+          .describe('Include archived boards (default: false)'),
+        boardType: BoardTypeSchema.optional().describe('Filter by boardType: "flow" or "flat"'),
+        query: z.string().optional().describe('Case-insensitive substring match against title or description'),
+        sortBy: BoardSortBySchema.optional().describe('Sort key: updatedAt, createdAt (default), or title'),
+        sortOrder: SortOrderSchema.optional().describe('Sort direction: asc (default) or desc'),
+      },
+    },
+    async (args) => {
+      try {
+        const effectiveProjectId = args.allProjects
+          ? undefined
+          : (args.projectId ?? defaultProjectId);
+        const boards = await service.listBoards({
+          projectId: effectiveProjectId,
+          includeArchived: args.includeArchived,
+          boardType: args.boardType,
+          query: args.query,
+          sortBy: args.sortBy,
+          sortOrder: args.sortOrder,
+        });
+        return toolSuccess({ boards });
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
 
   server.registerTool(
     'create_board',
@@ -316,6 +660,10 @@ export function createAriadeckMcpServer(
         boardType: BoardTypeSchema.optional().describe(
           'Board mode: "flow" (temporal DAG + timeline, default) or "flat" (non-temporal relationship network)'
         ),
+        projectId: z
+          .string()
+          .optional()
+          .describe('Target project ID (defaults to server defaultProjectId or "default")'),
       },
     },
     async (args) => {
@@ -325,6 +673,7 @@ export function createAriadeckMcpServer(
             title: args.title,
             description: args.description,
             boardType: args.boardType,
+            projectId: args.projectId ?? defaultProjectId,
           },
           MCP_MUTATION_CTX
         );
@@ -338,11 +687,13 @@ export function createAriadeckMcpServer(
   server.registerTool(
     'update_board',
     {
-      description: 'Rename or update the description of an existing Ariadeck board.',
+      description: 'Update the title, description, project assignment, or archive state of an existing Ariadeck board.',
       inputSchema: {
         boardId: z.string().describe('ID of the Ariadeck board to update'),
         title: z.string().optional().describe('Updated board title'),
         description: z.string().optional().describe('Updated board description'),
+        projectId: z.string().optional().describe('Move board to this project ID'),
+        isArchived: z.boolean().optional().describe('Archive or restore the board'),
       },
     },
     async (args) => {
@@ -352,10 +703,113 @@ export function createAriadeckMcpServer(
           {
             ...(args.title !== undefined ? { title: args.title } : {}),
             ...(args.description !== undefined ? { description: args.description } : {}),
+            ...(args.projectId !== undefined ? { projectId: args.projectId } : {}),
+            ...(args.isArchived !== undefined ? { isArchived: args.isArchived } : {}),
           },
           MCP_MUTATION_CTX
         );
         return toolSuccess(board);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'move_board',
+    {
+      description: 'Move an existing Ariadeck board to a different project.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the board to move'),
+        projectId: z.string().describe('Destination project ID'),
+      },
+    },
+    async (args) => {
+      try {
+        const board = await service.moveBoardToProject(
+          args.boardId,
+          args.projectId,
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(board);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'duplicate_board',
+    {
+      description:
+        'Duplicate an Ariadeck board including its cards, edges, and attachment references with freshly generated UUIDs.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the source board to duplicate'),
+        title: z
+          .string()
+          .optional()
+          .describe('Optional title for the duplicated board (defaults to "<title> (Copy)")'),
+        projectId: z
+          .string()
+          .optional()
+          .describe('Optional target project ID (defaults to the source board project)'),
+      },
+    },
+    async (args) => {
+      try {
+        const graph = await service.duplicateBoard(
+          args.boardId,
+          {
+            title: args.title,
+            projectId: args.projectId,
+          },
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(graph);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'archive_board',
+    {
+      description: 'Archive or unarchive (restore) an Ariadeck board.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the board to archive or restore'),
+        archived: z
+          .boolean()
+          .optional()
+          .describe('True to archive (default), false to restore'),
+      },
+    },
+    async (args) => {
+      try {
+        const board = await service.archiveBoard(
+          args.boardId,
+          args.archived ?? true,
+          MCP_MUTATION_CTX
+        );
+        return toolSuccess(board);
+      } catch (error) {
+        return toolError(error);
+      }
+    }
+  );
+
+  server.registerTool(
+    'delete_board',
+    {
+      description: 'Soft-delete an Ariadeck board.',
+      inputSchema: {
+        boardId: z.string().describe('ID of the board to soft-delete'),
+      },
+    },
+    async (args) => {
+      try {
+        await service.deleteBoard(args.boardId, MCP_MUTATION_CTX);
+        return toolSuccess({ deleted: true, boardId: args.boardId });
       } catch (error) {
         return toolError(error);
       }
@@ -1086,13 +1540,20 @@ export function createAriadeckMcpServer(
           .string()
           .optional()
           .describe('Optional title override for the newly imported board'),
+        projectId: z
+          .string()
+          .optional()
+          .describe('Target project ID for the imported board (defaults to server defaultProjectId or "default")'),
       },
     },
     async (args) => {
       try {
         const graph = await service.importBoardFromJson(
           args.json,
-          { titleOverride: args.titleOverride },
+          {
+            titleOverride: args.titleOverride,
+            projectId: args.projectId ?? defaultProjectId,
+          },
           MCP_MUTATION_CTX
         );
         return toolSuccess(graph);
@@ -1119,6 +1580,10 @@ export function createAriadeckMcpServer(
           .string()
           .optional()
           .describe('Optional board description when creating a new board'),
+        projectId: z
+          .string()
+          .optional()
+          .describe('Target project ID when creating a new board (defaults to server defaultProjectId or "default")'),
         boardType: z
           .enum(['auto', 'flow', 'flat'])
           .optional()
@@ -1145,6 +1610,7 @@ export function createAriadeckMcpServer(
           {
             title: args.title,
             description: args.description,
+            projectId: args.projectId ?? defaultProjectId,
             boardType: args.boardType,
             targetBoardId: args.targetBoardId,
             defaultCardType: args.defaultCardType,

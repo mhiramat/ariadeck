@@ -99,6 +99,7 @@ async function main(): Promise<void> {
   const pidFileArg = getArgValue(argv, '--pid-file');
   const logFileArg = getArgValue(argv, '--log-file');
   const wmClassArg = getArgValue(argv, '--wm-class') ?? process.env.ARIADECK_WM_CLASS?.trim();
+  const projectArg = getArgValue(argv, '--project') ?? process.env.ARIADECK_PROJECT?.trim();
 
   const pidFilePath = pidFileArg ? resolve(pidFileArg) : resolvePidFilePath();
   const logFilePath = logFileArg ? resolve(logFileArg) : resolveLogFilePath();
@@ -277,6 +278,21 @@ async function main(): Promise<void> {
   });
   const allowedMediaDirs = parseAllowedMediaDirs();
 
+  let defaultProjectId: string | undefined;
+  if (projectArg) {
+    const existingProjects = await service.listProjects();
+    const matched = existingProjects.find(
+      (p) => p.id === projectArg || p.name.toLowerCase() === projectArg.toLowerCase()
+    );
+    if (matched) {
+      defaultProjectId = matched.id;
+    } else {
+      const created = await service.createProject({ name: projectArg }, { deviceId: MCP_DEVICE_ID });
+      defaultProjectId = created.id;
+    }
+    console.error(`[ariadeck-mcp] Scoped default project: ${projectArg} (id: ${defaultProjectId})`);
+  }
+
   // Opportunistic reference-counted GC for long-expired soft-deleted blobs (30-day retention)
   void mediaService.runMediaGarbageCollection(30).catch((err) => {
     console.error('[ariadeck-mcp] Startup media GC warning:', err);
@@ -339,6 +355,7 @@ async function main(): Promise<void> {
       const mcpServer = createAriadeckMcpServer(service, {
         mediaService,
         allowedMediaDirs,
+        defaultProjectId,
       });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
@@ -482,6 +499,7 @@ async function main(): Promise<void> {
     const mcpServer = createAriadeckMcpServer(service, {
       mediaService,
       allowedMediaDirs,
+      defaultProjectId,
     });
     const transport = new StdioServerTransport();
     await mcpServer.connect(transport);
