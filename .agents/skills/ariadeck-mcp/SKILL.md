@@ -14,7 +14,8 @@ Use this skill to safely inspect and refactor **Ariadeck** dependency graphs (DA
 ## 1. Core Principles
 
 1. **Inspect Before Mutating**:
-   - Start by reading `ariadeck://board/list` to identify the target `board_id`.
+   - Start by reading `ariadeck://project/list` (or calling `list_projects`) and `ariadeck://project/{project_id}/boards` or `ariadeck://board/list` to identify the target `project_id` and `board_id`.
+   - Use `list_boards` when filtering by project, archive status, board type, or search query, or `export_project_json` / `import_project_json` when exporting/importing an entire project's board set for external repository sharing.
    - Read `ariadeck://board/{board_id}/summary` for a token-efficient overview of dependency chains, orphan cards, and conflicts.
    - Read `ariadeck://board/{board_id}/graph` when you need full card Markdown bodies, coordinates, tags, or attachment transcripts.
 2. **Prefer Atomic Structural Tools**:

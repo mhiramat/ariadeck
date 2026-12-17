@@ -14,6 +14,7 @@ This document specifies the Model Context Protocol (MCP) server (`packages/mcp-s
 * **Environment Variables**:
   * `ARIADECK_DB_PATH`: Path to the SQLite database file (default: `./ariadeck.db`)
   * `ARIADECK_PORT`: Port for the local HTTP / SSE bridge server (default: `3456`)
+  * `ARIADECK_PROJECT`: Optional project ID or name (also configurable via `--project <id|name>`) scoping `list_boards`, `create_board`, `import_board_json`, and `import_board_mermaid` to a specific project for workspace isolation.
 * **Supported Transports**:
   * **Stdio Transport**: Standard child-process transport for local AI assistants and CLI MCP clients.
   * **Streamable HTTP / SSE Transport**: Allows `@ariadeck/desktop` and external MCP clients to share the same `ariadeck.db` instance concurrently and push real-time updates to the UI.
@@ -46,15 +47,24 @@ Read-only resources allowing AI agents to inspect Ariadeck boards, dependency gr
 
 | URI Template | MIME Type | Description |
 | :--- | :--- | :--- |
-| `ariadeck://board/list` | `application/json` | Returns a JSON list of all active Ariadeck boards (`id`, `title`, `description`, `updatedAt`). |
+| `ariadeck://project/list` | `application/json` | Returns a JSON list of all active Ariadeck projects with `activeBoardCount` and `archivedBoardCount`. |
+| `ariadeck://project/{project_id}/boards` | `application/json` | Returns active boards belonging to `{project_id}`. |
+| `ariadeck://board/list` | `application/json` | Returns a JSON list of all active Ariadeck boards (`id`, `projectId`, `projectName`, `title`, `description`, `boardType`, `isArchived`, `updatedAt`). |
 | `ariadeck://board/{board_id}/graph` | `application/json` | Returns the full structured JSON graph of the specified Ariadeck board, including active cards, directed edges, conflict flags, and attachment `transcript` / caption strings. |
-| `ariadeck://board/{board_id}/summary` | `text/markdown` | Returns a concise, token-efficient Markdown overview of the board's dependency chains, orphan cards, and unresolved conflicts. |
+| `ariadeck://board/{board_id}/summary` | `text/markdown` | Returns a concise, token-efficient Markdown overview of the board's project, dependency chains, orphan cards, and unresolved conflicts. |
 
 ---
 
 ## 3. MCP Tools (Graph Mutations & AI Assistance)
 
 All MCP tool descriptions explicitly reference "Ariadeck board" so AI agents can distinguish Ariadeck tools when multiple MCP servers are active. Every mutation records `updatedByDeviceId = "ariadeck-mcp-server"`.
+
+### 3.0 Project & Board Maintenance Tools
+
+* **`list_projects` / `create_project` / `update_project` / `delete_project`**: Manage project groupings (`"default"` is protected; deleting a non-default project reassigns all its boards to `reassignToProjectId` or `"default"`).
+* **`export_project_json` / `import_project_json`**: Export or import an entire project's board set using the `ariadeck-project` v1 JSON bundle format (`mode: "create" | "merge"`).
+* **`list_boards`**: Query boards filtered by `projectId` (or `allProjects: true`), `includeArchived`, `boardType`, and search `query`, sorted by `updatedAt | createdAt | title`.
+* **`create_board` / `update_board` / `move_board` / `duplicate_board` / `archive_board` / `delete_board`**: Create, edit, move across projects, duplicate (with cards/edges/attachment refs), archive/restore, and soft-delete boards.
 
 ### 3.1 Basic CRUD & Edge Tools
 

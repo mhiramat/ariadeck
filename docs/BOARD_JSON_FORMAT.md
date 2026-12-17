@@ -35,6 +35,8 @@ This document specifies the versioned JSON exchange format (`ariadeck-board`, `s
 | :--- | :--- | :---: | :--- | :--- |
 | `title` | `string` | Yes | — | Non-empty board title. |
 | `description` | `string` | No | `""` | Optional board description. |
+| `boardType` | `enum` | No | `"flow"` | Either `"flow"` or `"flat"`. |
+| `isArchived` | `boolean` | No | `false` | Optional archive flag (omitted on export when `false`). |
 
 ### 3.2 `cards[]`
 
@@ -165,5 +167,73 @@ Every import passes through `parseAndValidateBoardJson` in `@ariadeck/core` befo
     }
   ],
   "attachments": []
+}
+```
+
+---
+
+## 6. Project Bundle Format (`ariadeck-project`, `schemaVersion: 1`)
+
+Ariadeck also supports exporting and importing an entire project's board set as a single JSON bundle (`ariadeck-project-{project_slug}.json`) for sharing across external Git repositories and workspaces.
+
+### 6.1 Top-Level Envelope
+
+| Field | Type | Required | Description |
+| :--- | :--- | :---: | :--- |
+| `format` | `string` | Yes | Must be exactly `"ariadeck-project"`. |
+| `schemaVersion` | `number` | Yes | Schema version integer. Currently `1`. |
+| `exportedAt` | `string` | No | ISO 8601 timestamp indicating when the bundle was exported. |
+| `project` | `object` | Yes | Project metadata (`name`, optional `description`, optional `color` in `#RGB`/`#RRGGBB` or `null`). |
+| `boards` | `BoardJsonExport[]` | Yes | Array of embedded `ariadeck-board` v1 payloads (may be `[]` for empty projects). |
+
+### 6.2 Validation & Import Semantics
+
+1. `parseAndValidateProjectJson` validates the bundle envelope, `project` metadata, and every `boards[i]` entry via `parseAndValidateBoardJson` before any database write occurs.
+2. Validation errors identify exact paths (e.g. `boards[1]: cards[0].title: must be a non-empty string.`), and any cyclic `blocks`/`causes` dependency inside a `flow` board aborts the entire import with `CyclicDependencyError` (`HTTP 409`).
+3. `BoardGraphService.importProjectFromJson` runs inside a single atomic transaction and supports two modes:
+   - `mode: "create"` (default): Creates a new project (with optional `nameOverride`, `descriptionOverride`, `colorOverride`) and imports every board with fresh UUIDs.
+   - `mode: "merge"`: Imports every board into an existing `targetProjectId`.
+
+### 6.3 Example Project Bundle
+
+```json
+{
+  "format": "ariadeck-project",
+  "schemaVersion": 1,
+  "exportedAt": "2026-12-17T00:00:00.000Z",
+  "project": {
+    "name": "External Repo Roadmap",
+    "description": "Shared architecture and sprint boards.",
+    "color": "#6366f1"
+  },
+  "boards": [
+    {
+      "format": "ariadeck-board",
+      "schemaVersion": 1,
+      "exportedAt": "2026-12-17T00:00:00.000Z",
+      "board": {
+        "title": "Architecture Overview",
+        "description": "Component relationships",
+        "boardType": "flat"
+      },
+      "cards": [
+        {
+          "id": "c1",
+          "title": "API Gateway",
+          "content": "Handles auth and routing.",
+          "cardType": "note",
+          "status": "todo",
+          "tags": ["infra"],
+          "posX": 80,
+          "posY": 80,
+          "timelineOrder": null,
+          "startAt": null,
+          "endAt": null
+        }
+      ],
+      "edges": [],
+      "attachments": []
+    }
+  ]
 }
 ```

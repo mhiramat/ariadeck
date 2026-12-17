@@ -37,6 +37,7 @@ For detailed architecture and specifications, see the documents in `docs/`:
 
 - [Overall Design](docs/DESIGN.md)
 - [Shared Core & Schema Specification](docs/DESIGN_SPEC.md)
+- [Projects & Board Maintenance Specification](docs/DESIGN_PROJECTS.md)
 - [MCP Server Specification](docs/DESIGN_MCP.md)
 - [Board JSON Import/Export Format Specification](docs/BOARD_JSON_FORMAT.md)
 - [Board Export & Snapshot Specification (Markdown, Mermaid, Graphviz, SVG, PNG)](docs/DESIGN_EXPORT.md)
@@ -136,7 +137,9 @@ In the Desktop UI:
 - Click any edge label pill to edit its `relationType`, `direction` (on Flat boards), `styleVariant` (`solid`/`dashed`/`dotted`), and custom `label` inline.
 - Use **Split Card** in the Inspector Panel to decompose a card into sequential or parallel child cards while preserving edges.
 - Switch to the **Timeline** tab in the header (available on Flow boards) and click **Auto-Sort Timeline** to arrange cards horizontally by topological dependency depth. Drag cards across step columns (or use the arrow buttons) to adjust order manually; dependency ordering violations and `jump_back` return arcs (with **Show Loops** toggle and hover focus) are rendered in real time.
-- Click the **Ariadeck** logo in the top-left corner to open the main menu (**Boards**, **New Board**, **Save...**, **Load...**, **Import Mermaid...**, and **Export...**).
+- **Switch Projects & Maintain Boards**: Use the header **Project** dropdown (or **Manage Projects...** in the **Ariadeck** menu) to organize boards by repository or workspace (`Default` is always present; deleting a project safely reassigns its boards). Open **Boards** to search, filter by `Flow`/`Flat`, sort by updated/created/title, toggle archived boards, move boards across projects, duplicate boards, archive/restore, or confirm-delete boards.
+- **Share Project Board Sets**: Export or import an entire project's boards as a single `ariadeck-project-{slug}.json` bundle from **Manage Projects...** (or drop any `ariadeck-project` / `ariadeck-board` JSON file into **Load...**) to share board sets through external Git repositories (see [BOARD_JSON_FORMAT.md](docs/BOARD_JSON_FORMAT.md) and [DESIGN_PROJECTS.md](docs/DESIGN_PROJECTS.md)).
+- Click the **Ariadeck** logo in the top-left corner to open the main menu (**Boards**, **Manage Projects...**, **New Board**, **Save...**, **Load...**, **Import Mermaid...**, and **Export...**).
 - Use **Save...** / **Load...** for lossless schema-validated JSON backups and board templates (`ariadeck-{board_slug}.json`; see [BOARD_JSON_FORMAT.md](docs/BOARD_JSON_FORMAT.md)).
 - Use **Import Mermaid...** to paste Mermaid `flowchart` / `graph` syntax (or Markdown with fenced ```` ```mermaid ```` blocks) or load `.mmd` / `.md` files with live preview, creating a new board or appending below cards on the current board (see [DESIGN_EXPORT.md](docs/DESIGN_EXPORT.md)).
 - Use **Export...** to open the unified Export Board modal with live preview, clipboard copy, and download for **Markdown (`.md`)**, **Mermaid (`.mmd`)**, **Graphviz DOT (`.dot`)**, **SVG (`.svg`)**, and **PNG (`.png`)** snapshots (see [DESIGN_EXPORT.md](docs/DESIGN_EXPORT.md)).
@@ -164,6 +167,7 @@ The `ariadeck-mcp` CLI supports two transport modes:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `ARIADECK_DB_PATH` | `${XDG_DATA_HOME:-~/.local/share}/ariadeck/ariadeck.db` | Path to the local SQLite database file (parent dir `0700`, DB/WAL/SHM files `0600` on POSIX). |
+| `ARIADECK_PROJECT` | _(all / `"default"` on create)_ | Optional project ID or name (also `--project <id|name>`) scoping MCP board listing, creation, and imports to a workspace project. |
 | `ARIADECK_MEDIA_DIR` | `${XDG_DATA_HOME:-~/.local/share}/ariadeck/media` | Content-Addressed Storage (CAS) root for original JPEG/PNG files and `sharp`-generated WebP thumbnails (`0700`/`0600` on POSIX). |
 | `ARIADECK_MAX_IMAGE_BYTES` | `15728640` (15 MiB) | Maximum allowed byte size for uploaded or MCP-attached JPEG/PNG images. |
 | `ARIADECK_ALLOWED_MEDIA_DIRS` | _(unset — `file_path` disabled)_ | OS path-delimited (`:` on POSIX, `;` on Windows) directories allowed for MCP `source.type === "file_path"` image reads. Strict opt-in: when unset, only `base64` input is accepted. |
@@ -221,11 +225,14 @@ Configure an MCP-compatible AI client (such as Antigravity or Claude Desktop) fr
 #### Exposed MCP Capabilities
 
 - **Resources**:
+  - `ariadeck://project/list`
+  - `ariadeck://project/{project_id}/boards`
   - `ariadeck://board/list`
   - `ariadeck://board/{board_id}/graph`
   - `ariadeck://board/{board_id}/summary`
 - **Tools**:
-  - `create_board`, `update_board`, `convert_board_type`
+  - `list_projects`, `create_project`, `update_project`, `delete_project`, `export_project_json`, `import_project_json`
+  - `list_boards`, `create_board`, `update_board`, `move_board`, `duplicate_board`, `archive_board`, `delete_board`, `convert_board_type`
   - `create_card`, `update_card`, `delete_card`
   - `attach_image_to_card`, `create_image_card`, `set_cover_image`, `update_card_attachment`, `remove_card_attachment`
   - `connect_cards`, `update_edge`, `disconnect_cards`

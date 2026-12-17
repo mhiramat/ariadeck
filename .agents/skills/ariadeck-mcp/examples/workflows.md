@@ -95,3 +95,30 @@ When a release milestone splits into independent frontend and backend tracks:
   }
 }
 ```
+
+## 6. Exporting & Importing a Project Bundle for Git Repository Sharing
+
+Export all active boards in a project into a single `ariadeck-project` v1 JSON bundle:
+
+```json
+{
+  "tool": "export_project_json",
+  "arguments": {
+    "projectId": "<project-id>",
+    "includeArchived": false
+  }
+}
+```
+
+Import a shared `ariadeck-project` JSON file from a repository into a new project (or pass `"mode": "merge"` and `"targetProjectId"` to append boards into an existing project):
+
+```json
+{
+  "tool": "import_project_json",
+  "arguments": {
+    "json": "{\"format\":\"ariadeck-project\",\"schemaVersion\":1,...}",
+    "mode": "create",
+    "nameOverride": "External Repo Boards"
+  }
+}
+```
